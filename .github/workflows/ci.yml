@@ -25,11 +25,6 @@ jobs:
       - uses: actions/setup-python@v7.0.0
         with:
           python-version: '3.x'
-      - name: Configure Ubuntu package mirrors
-        run: |
-          if [[ -f /etc/apt/apt-mirrors.txt ]]; then
-            printf '%s\tpriority:1\n%s\n' 'https://mirrors.mit.edu/ubuntu' 'https://archive.ubuntu.com/ubuntu' | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
-          fi
       - run: python3 script/check_private_files.py --all
       - run: python3 -m unittest discover -s script/tests
       - run: go test -race ./...
@@ -41,8 +36,7 @@ jobs:
           S2L_SINGBOX_CHECK_BIN="$RUNNER_TEMP/sing-box-1.11.15-linux-amd64/sing-box" go test ./internal/singbox -run 'TestSingBoxRuntimeConfigCheck|TestRuntimeCompatibilityCheck' -v
       - name: Verify leak protection in isolated Linux networking
         run: |
-          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update -qq
-          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y iproute2 iptables nftables iputils-ping tcpdump fonts-noto-cjk
+          bash .github/scripts/install-ci-packages.sh iproute2 iptables nftables iputils-ping tcpdump fonts-noto-cjk
           go test -c -o /tmp/s2l-network.test ./internal/network
           # Each fixture installs persistent guards in its disposable namespace.
           for test in TestLeakGuardsIntegration TestLeakGuardsIntegrationReturnTraffic TestPPPManagementIntegration TestEffectiveForwardedRouteIntegration; do
@@ -56,11 +50,11 @@ jobs:
       - name: Install L2TP and IPsec test dependencies
         timeout-minutes: 15
         run: |
-          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y xl2tpd ppp curl strongswan strongswan-starter conntrack
+          bash .github/scripts/install-ci-packages.sh xl2tpd ppp curl strongswan strongswan-starter conntrack
           # Hosted Azure kernels can omit L2TP from their base module package.
           # Install modules for the running kernel; never skip the real dial test.
           if ! modinfo l2tp_ppp >/dev/null 2>&1 || ! modinfo ifb >/dev/null 2>&1; then
-            sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y "linux-modules-extra-$(uname -r)"
+            bash .github/scripts/install-ci-packages.sh "linux-modules-extra-$(uname -r)"
           fi
           sudo modprobe ppp_generic
           sudo modprobe l2tp_ppp
@@ -117,11 +111,7 @@ jobs:
           cache: false
       - name: Install full-system test dependencies
         run: |
-          if [[ -f /etc/apt/apt-mirrors.txt ]]; then
-            printf '%s\tpriority:1\n%s\n' 'https://mirrors.mit.edu/ubuntu' 'https://archive.ubuntu.com/ubuntu' | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
-          fi
-          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update -qq
-          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y qemu-system-x86 qemu-utils cloud-image-utils openssh-client
+          bash .github/scripts/install-ci-packages.sh qemu-system-x86 qemu-utils cloud-image-utils openssh-client
       - name: Fresh install, interrupted-install recovery, reboot and real PPP faults
         run: sudo env PATH="$PATH" python3 script/test_fresh_install.py --distro '${{ matrix.distro }}'
       - name: Compile Linux ARM64 gateway
