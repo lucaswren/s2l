@@ -27,6 +27,8 @@
 
 `singbox_bin` 程序默认为 `sing-box`，示例为 `/usr/local/bin/sing-box`；`data_dir` 默认 `./data`，相对于工作目录，含 `state.json`。安装服务工作目录为 `/opt/s2l`。`chap_secrets`、`xl2tpd_conf`、`ppp_options` 分别默认 `/etc/ppp/chap-secrets`、`/etc/xl2tpd/xl2tpd.conf`、`/etc/ppp/options.xl2tpd`。`auto_restore` 默认 `true`，恢复已保存为 `running` 的映射。脚本管理的 `public_url` 等元数据不属于 Go `Config` 字段。
 
+映射 DNS 仅处理隧道流量。S2L 在启动前解析 `singbox_bin`，随后禁用映射子进程通过 `PATH` 查找外部命令，防止其注册系统全局 DNS 路由。建议直接使用 sing-box 可执行文件。自定义包装脚本需使用绝对路径调用辅助命令。
+
 ## 从已审阅源码安装
 
 文档优先介绍一键安装。若需安装指定的已审阅版本，请将 `YOUR_REVIEWED_COMMIT` 替换为该提交 ID，并在新主机执行以下命令；执行最后一步前，审阅安装脚本与相关管理脚本。

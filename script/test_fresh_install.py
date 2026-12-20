@@ -91,7 +91,7 @@ def main():
                    '-display', 'none', '-monitor', 'none', '-serial', 'stdio',
                    '-drive', 'file=' + str(disk) + ',if=virtio,format=qcow2',
                    '-drive', 'file=' + str(seed) + ',if=virtio,format=raw',
-                   '-nic', f'user,ipv6=off,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{port}-:22']
+                   '-nic', f'user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{port}-:22']
         vm = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
         ssh_base = ['ssh', '-i', str(key), '-p', str(port), '-o', 'StrictHostKeyChecking=no',
                     '-o', 'UserKnownHostsFile=/dev/null', '-o', 'ConnectTimeout=5', '-o', 'LogLevel=ERROR', 'fixture@127.0.0.1']
@@ -104,10 +104,6 @@ def main():
         try:
             boot = wait_for_guest(vm, guest, root / 'console.log')
             guest('cloud-init status --wait', timeout=180)
-            # The QEMU user network has an IPv4 uplink. Keep package downloads
-            # on that path without changing the installed gateway's DNS policy.
-            if not debian:
-                guest("""echo 'Acquire::ForceIPv4 "true";' > /etc/apt/apt.conf.d/99fixture-ipv4""")
             source_archive = root / 'source.tgz'
             with tarfile.open(source_archive, 'w:gz') as bundle:
                 for name in ('cmd', 'internal', 'deploy', 'script', 'web', 'go.mod'):
@@ -240,6 +236,10 @@ exit 1""")
             def check_package_dns(phase):
                 if debian:
                     return
+                domains = guest('resolvectl domain').stdout
+                for line in domains.splitlines():
+                    if ('(tun201)' in line or '(tun202)' in line) and '~.' in line.split():
+                        raise RuntimeError('Mapping claimed host DNS: ' + line)
                 check = guest('getent ahostsv4 archive.ubuntu.com && getent ahostsv4 security.ubuntu.com',
                               check=False, timeout=90)
                 if check.returncode:
@@ -325,6 +325,7 @@ systemctl enable s2l-ssh-boot-check.service""")
                 raise RuntimeError('reboot changed installed configuration')
             result = guest(dial, timeout=270)
             print(result.stdout, flush=True)
+            check_package_dns('after reboot and repeat')
             print('PASS full OS reboot, restored fixed mapping and repeat real PPP/fault tests', flush=True)
             from test_uninstall_vm import verify as verify_uninstall
             verify_uninstall(guest, remote_install, dial)

@@ -27,6 +27,8 @@
 
 `singbox_bin` 程序預設為 `sing-box`，範例為 `/usr/local/bin/sing-box`；`data_dir` 預設 `./data`，相對於工作目錄，含 `state.json`。安裝服務工作目錄為 `/opt/s2l`。`chap_secrets`、`xl2tpd_conf`、`ppp_options` 分別預設 `/etc/ppp/chap-secrets`、`/etc/xl2tpd/xl2tpd.conf`、`/etc/ppp/options.xl2tpd`。`auto_restore` 預設 `true`，恢復已保存為 `running` 的映射。腳本管理的 `public_url` 等中繼資料不屬於 Go `Config` 欄位。
 
+映射 DNS 僅處理隧道流量。S2L 在啟動前解析 `singbox_bin`，隨後停用映射子行程透過 `PATH` 尋找外部指令，避免註冊系統全域 DNS 路由。建議直接使用 sing-box 執行檔。自訂包裝指令碼需以絕對路徑呼叫輔助指令。
+
 ## 從已審閱原始碼安裝
 
 文件優先介紹一鍵安裝。若需安裝指定的已審閱版本，請將 `YOUR_REVIEWED_COMMIT` 替換為該提交 ID，並在新主機執行下列命令；執行最後一步前，審閱安裝腳本與相關管理腳本。

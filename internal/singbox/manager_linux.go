@@ -153,6 +153,11 @@ func (m *Manager) start(node model.SocksNode, mapping model.TunnelMapping) error
 		return fmt.Errorf("open sing-box log: %w", err)
 	}
 	cmd := exec.Command(m.binPath, "run", "-c", cfgPath)
+	// sing-tun v0.6.9 looks up resolvectl even with auto_route disabled.
+	// A mapping must never register its DNS as the host's catch-all (~.).
+	// Command has already resolved the binary. Only the child loses helper
+	// lookup. An empty PATH component could search the working directory.
+	cmd.Env = append(cmd.Environ(), "PATH=/dev/null")
 	cmd.WaitDelay = time.Second
 	cmd.Stdout = writer
 	cmd.Stderr = writer

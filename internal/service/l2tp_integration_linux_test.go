@@ -125,7 +125,11 @@ case "$*" in
  *tun102*) account=user1 ;;
  *) exit 72 ;;
 esac
-if grep -q "$account" /etc/ppp/chap-secrets 2>/dev/null; then
+if command -v resolvectl >/dev/null 2>&1; then
+ echo 'mapping can change host DNS via resolvectl' >&2
+ exit 73
+fi
+if /usr/bin/grep -q "$account" /etc/ppp/chap-secrets 2>/dev/null; then
  echo 'L2TP account published before the forwarding path' >&2
  exit 71
 fi

@@ -48,6 +48,8 @@ Omitting `-config` uses defaults. An explicitly specified file must exist and co
 | `ppp_options` | `/etc/ppp/options.xl2tpd` |
 | `auto_restore` | `true`; restore mappings persisted as `running` |
 
+Mapping DNS stays inside the tunnel. S2L resolves `singbox_bin` before starting each mapping and disables executable lookup through `PATH` in the child to prevent it from registering a system-wide DNS route. Use the sing-box executable directly. Custom wrappers need absolute paths for helpers.
+
 The example intentionally has no credentials. Empty credentials are accepted only with a loopback listener, but a reverse proxy can expose that unauthenticated backend: set credentials before proxying. Script-managed metadata such as `public_url` is distinct from the Go `Config` fields. Do not copy development configuration into a public deployment.
 
 ## Installation from a reviewed checkout
