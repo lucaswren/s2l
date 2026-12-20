@@ -1,4 +1,20 @@
 {
+  "无法确认当前版本，请刷新后重试": {
+    "en": "Cannot verify the current version. Refresh and try again.",
+    "tw": "無法確認目前版本，請重新整理後再試"
+  },
+  "删除前会先停止该线路。": {
+    "en": " This will stop the line before deleting it.",
+    "tw": "刪除前會先停止該線路。"
+  },
+  "配置已写入，但磁盘同步未确认。请检查存储，避免重复提交。": {
+    "en": "Configuration written. Disk sync was not confirmed. Check storage before retrying.",
+    "tw": "設定已寫入，但磁碟同步未確認。請檢查儲存空間，避免重複提交。"
+  },
+  "监控数据已过期": {
+    "en": "Stale sample",
+    "tw": "監控資料已過期"
+  },
   "日志记录到入站 IKE UDP": {
     "en": "Incoming IKE UDP recorded in the journal",
     "tw": "日誌記錄到入站 IKE UDP"
@@ -155,11 +171,22 @@
     "en": "Access mode",
     "tw": "接入方式"
   },
-  "允许 UDP": {"en": "Allow UDP", "tw": "允許 UDP"},
-  "拒绝 QUIC": {"en": "Reject QUIC", "tw": "拒絕 QUIC"},
-  "拒绝非 DNS UDP": {"en": "Reject non-DNS UDP", "tw": "拒絕非 DNS UDP"},
-  "本机 WAN 默认允许 TCP/UDP；DNS 使用所选 WAN，不切换出口。每账号仅允许一条拨号会话，IPv6 不转发。": {"en": "Local WAN allows TCP/UDP by default. DNS uses the selected WAN without changing exits. Each account permits one dial-up session; IPv6 is not forwarded.", "tw": "本機 WAN 預設允許 TCP/UDP；DNS 使用所選 WAN，不切換出口。每帳號僅允許一條撥號工作階段，IPv6 不轉送。"},
-
+  "允许 UDP": {
+    "en": "Allow UDP",
+    "tw": "允許 UDP"
+  },
+  "拒绝 QUIC": {
+    "en": "Reject QUIC",
+    "tw": "拒絕 QUIC"
+  },
+  "拒绝非 DNS UDP": {
+    "en": "Reject non-DNS UDP",
+    "tw": "拒絕非 DNS UDP"
+  },
+  "本机 WAN 默认允许 TCP/UDP；DNS 使用所选 WAN，不切换出口。每账号仅允许一条拨号会话，IPv6 不转发。": {
+    "en": "Local WAN allows TCP/UDP by default. DNS uses the selected WAN without changing exits. Each account permits one dial-up session; IPv6 is not forwarded.",
+    "tw": "本機 WAN 預設允許 TCP/UDP；DNS 使用所選 WAN，不切換出口。每帳號僅允許一條撥號工作階段，IPv6 不轉送。"
+  },
   "DNS 回退来自独立健康探测。": {
     "en": "DNS fallback is measured by independent health probes.",
     "tw": "DNS 回退來自獨立健康探測。"
@@ -188,27 +215,90 @@
     "en": "SOCKS5 reply code {0}",
     "tw": "SOCKS5 拒絕碼 {0}"
   },
-  "L2TP 出口网关": {"en":"L2TP egress gateway","tw":"L2TP 出口閘道"},
-  "状态刷新超时，保留上次结果": {"en": "Status refresh timed out; showing the previous result", "tw": "狀態重新整理逾時，保留上次結果"},
-  "监控采集已超过 30 秒未更新，以下为上次结果": {"en": "Monitoring has not updated for over 30 seconds; showing the previous result", "tw": "監控採集已超過 30 秒未更新，以下為上次結果"},
-  "最近采样新增": {"en": "New since last sample", "tw": "最近採樣新增"},
-  "累计分类错误": {"en": "Classified log lines", "tw": "累計分類錯誤"},
-  "最近错误": {"en": "Latest error", "tw": "最近錯誤"},
-  "新增值按最近两次有效采样计算；重启、计数重置或采样中断时显示 —。分类错误按日志行去重，不等于失败请求数。": {"en": "Increments use two valid samples. Restarts, counter resets and sampling gaps show —. Classified errors count each log line once, not failed requests.", "tw": "新增值按最近兩次有效採樣計算；重啟、計數重設或採樣中斷時顯示 —。分類錯誤按日誌行去重，不等於失敗請求數。"},
-  "客户端上传 / 下载": {"en": "Client upload / download", "tw": "用戶端上傳 / 下載"},
-  "速率来自 PPP 字节增量，显示整条会话流量，不等于单个终端测速。": {"en": "Rates use PPP byte increments for the whole session, not a single client speed test.", "tw": "速率來自 PPP 位元組增量，顯示整條工作階段流量，不等於單個終端測速。"},
-  "最近新增重传段": {"en": "New retransmitted segments", "tw": "最近新增重傳段"},
-  "重新拨号后核对分配地址、DNS 和路由；从客户端解析域名并访问 HTTPS，确认使用所选出口。面板测速不能替代客户端验证。": {"en": "After reconnecting, check the assigned address, DNS and routes. Resolve a domain and open HTTPS from the client to verify the selected egress. Panel speed tests do not replace client verification.", "tw": "重新撥號後核對分配位址、DNS 和路由；從用戶端解析網域並存取 HTTPS，確認使用所選出口。面板測速不能替代用戶端驗證。"},
-  "下发地址是隧道内 DNS 入口；实际解析经所选出口自动选择 DoH/TCP。SOCKS5 解析失败时不会自动转为本机 WAN。": {"en": "Advertised DNS addresses identify the tunnel DNS entry. Resolution automatically uses DoH/TCP through the selected egress. SOCKS5 DNS failures never trigger a Local WAN fallback.", "tw": "下發位址是隧道內 DNS 入口；實際解析經所選出口自動選擇 DoH/TCP。SOCKS5 解析失敗時不會自動轉為本機 WAN。"},
-  "网络参数自动管理：MTU 1400、MSS 1200、队列 1000，不限制 TCP 连接数。非 DNS UDP 主动拒绝；DNS 经所选出口自动选择 DoH/TCP，不切换出口。": {"en": "Network settings are managed automatically: MTU 1400, MSS 1200, queue 1000, and no TCP connection limit. Non-DNS UDP is rejected. DNS uses DoH/TCP through the selected egress without switching exits.", "tw": "網路參數自動管理：MTU 1400、MSS 1200、佇列 1000，不限制 TCP 連線數。非 DNS UDP 主動拒絕；DNS 經所選出口自動選擇 DoH/TCP，不切換出口。"},
-  "测速通过所选出口访问 Cloudflare，分别显示下载、上传速度与连接延迟。测速会消耗流量，结果不代表完整 L2TP 客户端连接的性能；各方向的失败原因单独显示。": {"en": "Speed tests use the selected egress to reach Cloudflare and report download, upload and connection latency separately. Tests consume traffic and do not measure the complete L2TP client path. Each direction reports its own failure.", "tw": "測速透過所選出口存取 Cloudflare，分別顯示下載、上傳速度與連線延遲。測速會消耗流量，結果不代表完整 L2TP 用戶端連線的效能；各方向的失敗原因單獨顯示。"},
-  "先添加出口节点，选择 SOCKS5 或本机 WAN，再新建 L2TP 映射并选择节点。路由表编号自动选择未被占用的值。填写 L2TP 账号与密码后保存并启动。批量导入格式见对应窗口。": {"en": "Add a SOCKS5 or Local WAN egress node, then select it in a new L2TP mapping. An unused route-table number is suggested automatically. Enter the L2TP credentials, save and start. Import formats are shown in the import dialog.", "tw": "先新增出口節點，選擇 SOCKS5 或本機 WAN，再新增 L2TP 映射並選擇節點。路由表編號自動選用未被占用的值。填寫 L2TP 帳號與密碼後儲存並啟動。批次匯入格式見對應視窗。"},
-  "请先添加出口节点。": {"en":"Add an egress node first.","tw":"請先新增出口節點。"},
-  "检测流量绑定所选 WAN 网卡。": {"en":"Probe traffic is bound to the selected WAN interface.","tw":"檢測流量綁定所選 WAN 網卡。"},
-  "出口类型": {"en":"Egress type","tw":"出口類型"},
-  "本机 WAN": {"en":"Local WAN","tw":"本機 WAN"},
-  "WAN 网卡": {"en":"WAN interface","tw":"WAN 網卡"},
-  "启用": {"en": "Enable", "tw": "啟用"},
+  "L2TP 出口网关": {
+    "en": "L2TP egress gateway",
+    "tw": "L2TP 出口閘道"
+  },
+  "状态刷新超时，保留上次结果": {
+    "en": "Status refresh timed out; showing the previous result",
+    "tw": "狀態重新整理逾時，保留上次結果"
+  },
+  "监控采集已超过 30 秒未更新，以下为上次结果": {
+    "en": "Monitoring has not updated for over 30 seconds; showing the previous result",
+    "tw": "監控採集已超過 30 秒未更新，以下為上次結果"
+  },
+  "最近采样新增": {
+    "en": "New since last sample",
+    "tw": "最近採樣新增"
+  },
+  "累计分类错误": {
+    "en": "Classified log lines",
+    "tw": "累計分類錯誤"
+  },
+  "最近错误": {
+    "en": "Latest error",
+    "tw": "最近錯誤"
+  },
+  "新增值按最近两次有效采样计算；重启、计数重置或采样中断时显示 —。分类错误按日志行去重，不等于失败请求数。": {
+    "en": "Increments use two valid samples. Restarts, counter resets and sampling gaps show —. Classified errors count each log line once, not failed requests.",
+    "tw": "新增值按最近兩次有效採樣計算；重啟、計數重設或採樣中斷時顯示 —。分類錯誤按日誌行去重，不等於失敗請求數。"
+  },
+  "客户端上传 / 下载": {
+    "en": "Client upload / download",
+    "tw": "用戶端上傳 / 下載"
+  },
+  "速率来自 PPP 字节增量，显示整条会话流量，不等于单个终端测速。": {
+    "en": "Rates use PPP byte increments for the whole session, not a single client speed test.",
+    "tw": "速率來自 PPP 位元組增量，顯示整條工作階段流量，不等於單個終端測速。"
+  },
+  "最近新增重传段": {
+    "en": "New retransmitted segments",
+    "tw": "最近新增重傳段"
+  },
+  "重新拨号后核对分配地址、DNS 和路由；从客户端解析域名并访问 HTTPS，确认使用所选出口。面板测速不能替代客户端验证。": {
+    "en": "After reconnecting, check the assigned address, DNS and routes. Resolve a domain and open HTTPS from the client to verify the selected egress. Panel speed tests do not replace client verification.",
+    "tw": "重新撥號後核對分配位址、DNS 和路由；從用戶端解析網域並存取 HTTPS，確認使用所選出口。面板測速不能替代用戶端驗證。"
+  },
+  "下发地址是隧道内 DNS 入口；实际解析经所选出口自动选择 DoH/TCP。SOCKS5 解析失败时不会自动转为本机 WAN。": {
+    "en": "Advertised DNS addresses identify the tunnel DNS entry. Resolution automatically uses DoH/TCP through the selected egress. SOCKS5 DNS failures never trigger a Local WAN fallback.",
+    "tw": "下發位址是隧道內 DNS 入口；實際解析經所選出口自動選擇 DoH/TCP。SOCKS5 解析失敗時不會自動轉為本機 WAN。"
+  },
+  "网络参数自动管理：MTU 1400、MSS 1200、队列 1000，不限制 TCP 连接数。非 DNS UDP 主动拒绝；DNS 经所选出口自动选择 DoH/TCP，不切换出口。": {
+    "en": "Network settings are managed automatically: MTU 1400, MSS 1200, queue 1000, and no TCP connection limit. Non-DNS UDP is rejected. DNS uses DoH/TCP through the selected egress without switching exits.",
+    "tw": "網路參數自動管理：MTU 1400、MSS 1200、佇列 1000，不限制 TCP 連線數。非 DNS UDP 主動拒絕；DNS 經所選出口自動選擇 DoH/TCP，不切換出口。"
+  },
+  "测速通过所选出口访问 Cloudflare，分别显示下载、上传速度与连接延迟。测速会消耗流量，结果不代表完整 L2TP 客户端连接的性能；各方向的失败原因单独显示。": {
+    "en": "Speed tests use the selected egress to reach Cloudflare and report download, upload and connection latency separately. Tests consume traffic and do not measure the complete L2TP client path. Each direction reports its own failure.",
+    "tw": "測速透過所選出口存取 Cloudflare，分別顯示下載、上傳速度與連線延遲。測速會消耗流量，結果不代表完整 L2TP 用戶端連線的效能；各方向的失敗原因單獨顯示。"
+  },
+  "先添加出口节点，选择 SOCKS5 或本机 WAN，再新建 L2TP 映射并选择节点。路由表编号自动选择未被占用的值。填写 L2TP 账号与密码后保存并启动。批量导入格式见对应窗口。": {
+    "en": "Add a SOCKS5 or Local WAN egress node, then select it in a new L2TP mapping. An unused route-table number is suggested automatically. Enter the L2TP credentials, save and start. Import formats are shown in the import dialog.",
+    "tw": "先新增出口節點，選擇 SOCKS5 或本機 WAN，再新增 L2TP 映射並選擇節點。路由表編號自動選用未被占用的值。填寫 L2TP 帳號與密碼後儲存並啟動。批次匯入格式見對應視窗。"
+  },
+  "请先添加出口节点。": {
+    "en": "Add an egress node first.",
+    "tw": "請先新增出口節點。"
+  },
+  "检测流量绑定所选 WAN 网卡。": {
+    "en": "Probe traffic is bound to the selected WAN interface.",
+    "tw": "檢測流量綁定所選 WAN 網卡。"
+  },
+  "出口类型": {
+    "en": "Egress type",
+    "tw": "出口類型"
+  },
+  "本机 WAN": {
+    "en": "Local WAN",
+    "tw": "本機 WAN"
+  },
+  "WAN 网卡": {
+    "en": "WAN interface",
+    "tw": "WAN 網卡"
+  },
+  "启用": {
+    "en": "Enable",
+    "tw": "啟用"
+  },
   "分组、带宽与观测": {
     "en": "Groups, bandwidth and observation",
     "tw": "分組、頻寬與觀測"
@@ -2513,9 +2603,9 @@
     "en": "Node",
     "tw": "節點"
   },
-  "节点与映射修改前自动备份，保留最近 10 份。恢复前需停止全部映射。": {
-    "en": "Automatically backs up node and mapping edits, retaining 10 backups. Stop all mappings before restoring.",
-    "tw": "節點與映射修改前自動備份，保留最近 10 份。恢復前需停止全部映射。"
+  "节点与映射修改前自动备份，最多保留 10 份有效备份。恢复前需停止全部映射。": {
+    "en": "Automatically backs up node and mapping edits, retaining up to 10 usable backups. Stop all mappings before restoring.",
+    "tw": "節點與映射修改前自動備份，最多保留 10 份有效備份。恢復前需停止全部映射。"
   },
   "节点关联": {
     "en": "Linked node",
@@ -3392,10 +3482,6 @@
     "en": "Clean up older backups",
     "tw": "清理舊備份"
   },
-  "清理旧备份会保留最新一份配置备份。": {
-    "en": "Cleaning up older backups keeps the newest configuration backup.",
-    "tw": "清理舊備份會保留最新一份設定備份。"
-  },
   "状态刷新于": {
     "en": "Status refreshed at",
     "tw": "狀態重新整理於"
@@ -3664,6 +3750,76 @@
     "en": "{0} more faults waiting for evidence collection",
     "tw": "另有 {0} 條故障等待取證"
   },
-  "上游拒绝 SOCKS5 账号密码": {"en": "Upstream rejected SOCKS5 credentials", "tw": "上游拒絕 SOCKS5 帳號密碼"},
-  "SOCKS5 认证拒绝码 {0}": {"en": "SOCKS5 authentication rejection code {0}", "tw": "SOCKS5 認證拒絕碼 {0}"}
+  "上游拒绝 SOCKS5 账号密码": {
+    "en": "Upstream rejected SOCKS5 credentials",
+    "tw": "上游拒絕 SOCKS5 帳號密碼"
+  },
+  "SOCKS5 认证拒绝码 {0}": {
+    "en": "SOCKS5 authentication rejection code {0}",
+    "tw": "SOCKS5 認證拒絕碼 {0}"
+  },
+  "切换出口将重设关联映射的线路参数。切换到 SOCKS5 会禁止 UDP、改用自动 DNS 并清除自定义 DNS 地址。": {
+    "en": "Changing egress resets linked line settings. Switching to SOCKS5 blocks UDP, selects automatic DNS and clears custom DNS addresses.",
+    "tw": "切換出口將重設關聯映射的線路參數。切換到 SOCKS5 會禁止 UDP、改用自動 DNS 並清除自訂 DNS 位址。"
+  },
+  "状态文件缺失，无法检查备份目录，请检查目录权限。": {
+    "en": "State file missing. Check backup directory permissions.",
+    "tw": "狀態檔案缺失，無法檢查備份目錄，請檢查目錄權限。"
+  },
+  "状态文件缺失，发现已有备份。请先预览并选择恢复，未自动启动任何映射。": {
+    "en": "State file missing. Preview available backups and choose one to restore. No mappings started automatically.",
+    "tw": "狀態檔案缺失，發現已有備份。請先預覽並選擇恢復，未自動啟動任何映射。"
+  },
+  "运行事件文件损坏，已暂停写入。请保留原文件，修复后重启服务。": {
+    "en": "Event file damaged. Writes paused. Keep the original file, repair it and restart the service.",
+    "tw": "執行事件檔案損壞，已暫停寫入。請保留原檔案，修復後重新啟動服務。"
+  },
+  "审计文件读取失败，已暂停写入。请检查文件后重启服务。": {
+    "en": "Audit file unreadable. Writes paused. Check the file and restart the service.",
+    "tw": "稽核檔案讀取失敗，已暫停寫入。請檢查檔案後重新啟動服務。"
+  },
+  "运行事件文件超限，已暂停写入以保留原文件": {
+    "en": "Event file exceeds the size limit. Writes paused to preserve the original file.",
+    "tw": "執行事件檔案超限，已暫停寫入以保留原檔案"
+  },
+  "运行事件读取失败": {
+    "en": "Could not read events.",
+    "tw": "執行事件讀取失敗"
+  },
+  "运行事件保存失败": {
+    "en": "Could not save events.",
+    "tw": "執行事件儲存失敗"
+  },
+  "状态文件缺失，备份无法恢复。请保留原件并人工检查备份目录。": {
+    "en": "State file missing. No usable backup found. Keep the originals and inspect the backup directory.",
+    "tw": "狀態檔案缺失，備份無法還原。請保留原件並人工檢查備份目錄。"
+  },
+  "当前配置无法通过管理页撤销恢复。系统会在 backups 目录单独保留原件，文件名以 preserved- 开头。确认替换配置并停止全部映射？": {
+    "en": "This restore cannot be undone in the UI. The original will be saved separately under backups with the prefix preserved-. Replace the configuration and stop all mappings?",
+    "tw": "目前設定無法透過管理頁復原。系統會在 backups 目錄另存原件，檔名以 preserved- 開頭。確認替換設定並停止所有映射？"
+  },
+  "当前配置超出恢复容量，需确认保留原件后再恢复": {
+    "en": "The current configuration exceeds the restore limit. Confirm that the original will be kept separately before restoring.",
+    "tw": "目前設定超出還原容量，需確認保留原件後再還原"
+  },
+  "当前配置补全默认选项后超过 4 MiB，请先缩小配置再备份。": {
+    "en": "The configuration exceeds 4 MiB with defaults applied. Reduce its size before backing up.",
+    "tw": "目前設定補全預設選項後超過 4 MiB，請先縮小設定再備份。"
+  },
+  "无法恢复，请保留原件": {
+    "en": "Cannot restore. Keep the original.",
+    "tw": "無法還原，請保留原件"
+  },
+  "这是最后一份可恢复的非空备份。确认永久删除？": {
+    "en": "This is the last restorable backup containing configuration. Permanently delete it?",
+    "tw": "這是最後一份可還原的非空備份。確認永久刪除？"
+  },
+  "批量清理会保留最新备份和最近可恢复的非空备份。": {
+    "en": "Cleanup keeps the latest backup and the newest restorable backup containing configuration.",
+    "tw": "批次清理會保留最新備份和最近可還原的非空備份。"
+  },
+  "状态文件缺失，发现独立原件，请人工核对后再升级。": {
+    "en": "State missing. Review the separately preserved original before upgrading.",
+    "tw": "狀態檔案遺失，發現獨立原件，請人工核對後再升級。"
+  }
 }

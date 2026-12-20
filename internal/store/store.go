@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,13 +19,18 @@ import (
 
 // Store 线程安全的 JSON 持久化存储
 type Store struct {
-	path           string
-	mu             sync.RWMutex
-	state          model.AppState
-	staging        bool
-	recoveryNotice string
-	now            func() time.Time   // optional deterministic clock for persistence tests
-	syncDir        func(string) error // optional I/O fault injection; nil uses OS fsync
+	listMu          sync.Mutex
+	backupIndex     map[string]verifiedBackup
+	validatedBackup string // last successfully checked stopped-state checksum, protected by mu
+	path            string
+	mu              sync.RWMutex
+	state           model.AppState
+	staging         bool
+	nodeIndex       map[string]int // private import copy only
+	recoveryNotice  string
+	missingPrimary  bool
+	now             func() time.Time   // optional deterministic clock for persistence tests
+	syncDir         func(string) error // optional I/O fault injection; nil uses OS fsync
 }
 
 func (s *Store) DataDir() string        { return filepath.Dir(s.path) }
@@ -45,6 +51,8 @@ func (s *Store) load() error {
 	data, err := readPrimary(s.path)
 	if err != nil {
 		if os.IsNotExist(err) {
+			s.missingPrimary = true
+			s.refreshMissingNoticeLocked()
 			s.state = model.AppState{
 				Nodes:    []model.SocksNode{},
 				Mappings: []model.TunnelMapping{},
@@ -75,36 +83,75 @@ func (s *Store) load() error {
 }
 
 func (s *Store) saveLocked() error {
-	data, err := json.MarshalIndent(s.state, "", "  ")
+	data, err := s.encodeLocked()
 	if err != nil {
 		return err
+	}
+	return s.writeLocked(data)
+}
+func (s *Store) encodeLocked() ([]byte, error) {
+	return encodeState(s.state)
+}
+
+func encodeState(state model.AppState) ([]byte, error) {
+	data, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return nil, err
 	}
 	// Keep every committed configuration small enough for its versioned backup
 	// envelope, including indentation. Reject growth before it can block all
 	// subsequent edits (including attempts to shrink an oversized state).
 	if len(data) > 4<<20 {
-		return fmt.Errorf("configuration exceeds the supported 4 MiB size limit")
+		return nil, ErrCapacity
 	}
-	f, err := os.CreateTemp(filepath.Dir(s.path), ".s2l-state-*")
+	return data, nil
+}
+
+// Staging never changes the live path. The caller owns the returned
+// temporary file until it is either published or discarded.
+func stagePrimary(dir string, data []byte) (string, error) {
+	f, err := os.CreateTemp(dir, ".s2l-state-*")
 	if err != nil {
-		return err
+		return "", err
 	}
-	defer os.Remove(f.Name())
-	if err = f.Chmod(0o600); err == nil {
+	if err = f.Chmod(0600); err == nil {
 		_, err = f.Write(data)
 	}
 	if err == nil {
 		err = f.Sync()
 	}
-	closeErr := f.Close()
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
+
+func (s *Store) writeLocked(data []byte) error {
+	temp, err := stagePrimary(s.DataDir(), data)
 	if err != nil {
 		return err
 	}
-	if closeErr != nil {
-		return closeErr
+	defer os.Remove(temp)
+	return s.publishPrimaryLocked(temp, nil)
+}
+
+func (s *Store) publishPrimaryLocked(temp string, original []byte) error {
+	if original != nil {
+		latest, e := readPrimary(s.path)
+		if e != nil || !bytes.Equal(latest, original) {
+			return ErrChanged
+		}
 	}
-	if err := os.Rename(f.Name(), s.path); err != nil {
+	if err := os.Rename(temp, s.path); err != nil {
 		return err
+	}
+	if s.missingPrimary {
+		s.missingPrimary = false
+		s.recoveryNotice = ""
 	}
 	if err := s.syncDirectory(filepath.Dir(s.path)); err != nil {
 		return &committedError{err}
@@ -152,11 +199,22 @@ func cloneState(in model.AppState) model.AppState {
 // accepted rows together after one backup and write. The callback may read the
 // staged state and upsert rows, and must not retain the staged store.
 func (s *Store) ApplyImport(apply func(*Store)) error {
+	// Parsing and per-row checks can be expensive. Let readers keep using
+	// the committed state and compare the whole base before publishing.
+	base := s.Snapshot()
+	staged := &Store{state: cloneState(base), staging: true, nodeIndex: make(map[string]int, len(base.Nodes))}
+	for i, n := range staged.state.Nodes {
+		staged.nodeIndex[n.ID] = i
+	}
+	apply(staged)
+	if err := validation.WANBindings(staged.state.Nodes, staged.state.Mappings); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
-	staged := &Store{state: cloneState(s.state), staging: true}
-	apply(staged)
+	if !slices.Equal(s.state.Nodes, base.Nodes) || !slices.Equal(s.state.Mappings, base.Mappings) {
+		return ErrChanged
+	}
 	if slices.Equal(s.state.Nodes, staged.state.Nodes) && slices.Equal(s.state.Mappings, staged.state.Mappings) {
 		return nil
 	}
@@ -166,24 +224,24 @@ func (s *Store) ApplyImport(apply func(*Store)) error {
 }
 
 func (s *Store) saveEgressOrRestoreLocked(previous model.AppState) error {
+	if s.staging {
+		return nil
+	}
 	if err := validation.WANBindings(s.state.Nodes, s.state.Mappings); err != nil {
 		s.state = previous
 		return err
-	}
-	if s.staging {
-		return nil
 	}
 	return s.saveOrRestoreLocked(previous)
 }
 
 func (s *Store) saveOrRestoreLocked(previous model.AppState) error {
+	var err error
 	if configurationChanged(previous, s.state) {
-		if _, err := s.createBackupLocked(previous); err != nil {
-			s.state = previous
-			return fmt.Errorf("backup configuration: %w", err)
-		}
+		err = s.saveWithBackupLocked(context.Background(), previous)
+	} else {
+		err = s.saveLocked()
 	}
-	if err := s.saveLocked(); err != nil {
+	if err != nil {
 		if !WasCommitted(err) {
 			s.state = previous
 		}
@@ -216,32 +274,100 @@ func (s *Store) ListNodes() []model.SocksNode {
 func (s *Store) GetNode(id string) (model.SocksNode, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	for _, n := range s.state.Nodes {
-		if n.ID == id {
-			return n, true
-		}
+	if i, ok := s.nodePosition(id); ok {
+		return s.state.Nodes[i], true
 	}
 	return model.SocksNode{}, false
 }
 
-func (s *Store) UpsertNode(n model.SocksNode) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	previous := cloneState(s.state)
-	for i, existing := range s.state.Nodes {
-		if existing.ID == n.ID {
-			if existing.Addr != n.Addr || existing.Username != n.Username || existing.Password != n.Password || existing.IsWAN() != n.IsWAN() || existing.WANInterface != n.WANInterface {
-				for _, m := range s.state.Mappings {
-					if m.NodeID == n.ID && m.Status != model.StatusStopped {
-						return ErrNodeInUse
-					}
-				}
-			}
-			s.state.Nodes[i] = n
-			return s.saveEgressOrRestoreLocked(previous)
+func (s *Store) nodePosition(id string) (int, bool) {
+	if s.nodeIndex != nil {
+		i, ok := s.nodeIndex[id]
+		return i, ok
+	}
+	for i, n := range s.state.Nodes {
+		if n.ID == id {
+			return i, true
 		}
 	}
-	s.state.Nodes = append(s.state.Nodes, n)
+	return 0, false
+}
+
+// A node edit can rewrite linked mappings. Include their settings, but
+// exclude volatile runtime state so online metadata edits remain possible.
+func (s *Store) nodeEditStateLocked(n model.SocksNode) model.AppState {
+	state := model.AppState{Nodes: []model.SocksNode{n}}
+	for _, m := range s.state.Mappings {
+		if m.NodeID == n.ID {
+			m.Status, m.ErrorMsg = "", ""
+			state.Mappings = append(state.Mappings, m)
+		}
+	}
+	return state
+}
+
+func (s *Store) NodeForEdit(id string) (model.SocksNode, string, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	i, ok := s.nodePosition(id)
+	if !ok {
+		return model.SocksNode{}, "", false
+	}
+	n := s.state.Nodes[i]
+	return n, Revision(s.nodeEditStateLocked(n)), true
+}
+
+func (s *Store) UpsertNode(n model.SocksNode) error {
+	return s.UpsertNodeIf(n, "")
+}
+
+func (s *Store) UpsertNodeIf(n model.SocksNode, expected string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i, found := s.nodePosition(n.ID)
+	if expected != "" && (!found || Revision(s.nodeEditStateLocked(s.state.Nodes[i])) != expected) {
+		return ErrChanged
+	}
+	if found {
+		existing := s.state.Nodes[i]
+		if existing.Addr != n.Addr || existing.Username != n.Username || existing.Password != n.Password || existing.IsWAN() != n.IsWAN() || existing.WANInterface != n.WANInterface {
+			for _, m := range s.state.Mappings {
+				if m.NodeID == n.ID && m.Status != model.StatusStopped {
+					return ErrNodeInUse
+				}
+			}
+		}
+	}
+	// Only this node can introduce a new WAN/TUN collision.
+	if n.IsWAN() {
+		if err := validation.WANBindings([]model.SocksNode{n}, s.state.Mappings); err != nil {
+			return err
+		}
+	}
+	var previous model.AppState
+	if !s.staging {
+		previous = cloneState(s.state)
+	}
+	if found {
+		if s.state.Nodes[i].IsWAN() != n.IsWAN() {
+			for j, m := range s.state.Mappings {
+				if m.NodeID == n.ID {
+					// An implicit legacy reject must stay closed on transition to WAN.
+					m.UDPPolicy = m.EffectiveUDPPolicy()
+					s.state.Mappings[j] = m.ManagedLineSettings(n)
+				}
+			}
+		}
+		s.state.Nodes[i] = n
+	} else {
+		if s.nodeIndex != nil {
+			s.nodeIndex[n.ID] = len(s.state.Nodes)
+		}
+		s.state.Nodes = append(s.state.Nodes, n)
+	}
+	if s.staging {
+		return nil
+	}
 	return s.saveEgressOrRestoreLocked(previous)
 }
 
@@ -292,7 +418,14 @@ func (s *Store) GetMapping(id string) (model.TunnelMapping, bool) {
 func (s *Store) UpsertMapping(m model.TunnelMapping) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	previous := cloneState(s.state)
+	var previous model.AppState
+	if s.staging {
+		if err := validation.WANBindings(s.state.Nodes, []model.TunnelMapping{m}); err != nil {
+			return err
+		}
+	} else {
+		previous = cloneState(s.state)
+	}
 	for i, existing := range s.state.Mappings {
 		if existing.ID == m.ID {
 			if existing.Status != model.StatusStopped && (!validation.SameMappingSettings(existing, m) || m.Status != existing.Status) {

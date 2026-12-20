@@ -3,6 +3,7 @@
 package network
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -13,6 +14,13 @@ import (
 
 // WaitInterface 等待网卡出现并 up，供 sing-box 创建 TUN 后使用。
 func WaitInterface(name string, timeout time.Duration) error {
+	return WaitInterfaceContext(context.Background(), name, timeout)
+}
+
+func WaitInterfaceContext(ctx context.Context, name string, timeout time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if name == "" {
 		return fmt.Errorf("interface name is empty")
 	}
@@ -24,9 +32,13 @@ func WaitInterface(name string, timeout time.Duration) error {
 
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(sysPath); err == nil {
-			return run("ip", "link", "set", "dev", name, "up")
+			return runContext(ctx, "ip", "link", "set", "dev", name, "up")
 		}
-		time.Sleep(200 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
 	}
 	return fmt.Errorf("interface %q not found within %s (sing-box 可能未成功创建 TUN)", name, timeout)
 }

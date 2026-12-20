@@ -17,10 +17,11 @@ import (
 )
 
 type Manager struct {
-	binPath string
-	mu      sync.Mutex
-	procs   map[string]*managedProc
-	locks   sync.Map
+	pendingCleanup map[string]struct{} // names only, retried on Stop or shutdown
+	binPath        string
+	mu             sync.Mutex
+	procs          map[string]*managedProc
+	locks          map[string]*processLock
 }
 
 func (m *Manager) ResolveDNS(ctx context.Context, name string, query []byte) ([]byte, error) {
@@ -68,11 +69,42 @@ func NewManager(binPath string) *Manager {
 	}
 	return &Manager{binPath: binPath, procs: make(map[string]*managedProc)}
 }
+
+type processLock struct {
+	mu   sync.Mutex
+	refs int // owner and waiters, protected by Manager.mu
+}
+
+func (m *Manager) lockContext(ctx context.Context, name string) (func(), error) {
+	m.mu.Lock()
+	if m.locks == nil {
+		m.locks = make(map[string]*processLock)
+	}
+	entry := m.locks[name]
+	if entry == nil {
+		entry = &processLock{}
+		m.locks[name] = entry
+	}
+	entry.refs++
+	m.mu.Unlock()
+	release := func() {
+		m.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(m.locks, name)
+		}
+		m.mu.Unlock()
+	}
+	if err := lockutil.Lock(ctx, &entry.mu); err != nil {
+		release()
+		return nil, err
+	}
+	return func() { entry.mu.Unlock(); release() }, nil
+}
+
 func (m *Manager) lock(name string) func() {
-	value, _ := m.locks.LoadOrStore(name, &sync.Mutex{})
-	mu := value.(*sync.Mutex)
-	mu.Lock()
-	return mu.Unlock
+	unlock, _ := m.lockContext(context.Background(), name)
+	return unlock
 }
 func (m *Manager) Start(node model.SocksNode, mapping model.TunnelMapping) error {
 	unlock := m.lock(mapping.TunName)
@@ -111,13 +143,13 @@ func (m *Manager) start(node model.SocksNode, mapping model.TunnelMapping) error
 		apiAddress, apiSecret, err = prepareAPI(cfgPath)
 	}
 	if err != nil {
-		_ = RemoveConfig(mapping.TunName)
+		_ = m.removeConfig(mapping.TunName)
 		return err
 	}
 	logPath := filepath.Join(RuntimeDir(), fmt.Sprintf("s2l-%s.log", mapping.TunName))
 	writer, err := openDebugLog(logPath)
 	if err != nil {
-		_ = RemoveConfig(mapping.TunName)
+		_ = m.removeConfig(mapping.TunName)
 		return fmt.Errorf("open sing-box log: %w", err)
 	}
 	cmd := exec.Command(m.binPath, "run", "-c", cfgPath)
@@ -127,7 +159,7 @@ func (m *Manager) start(node model.SocksNode, mapping model.TunnelMapping) error
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		writer.Close()
-		_ = RemoveConfig(mapping.TunName)
+		_ = m.removeConfig(mapping.TunName)
 		return fmt.Errorf("start sing-box: %w", err)
 	}
 	p := &managedProc{apiAddress: apiAddress, apiSecret: apiSecret, cmd: cmd, pid: cmd.Process.Pid, done: make(chan struct{}), resolver: resolver, log: writer}
@@ -135,13 +167,14 @@ func (m *Manager) start(node model.SocksNode, mapping model.TunnelMapping) error
 		p.inheritLifecycle(previous)
 	}
 	m.mu.Lock()
+	delete(m.pendingCleanup, mapping.TunName)
 	m.procs[mapping.TunName] = p
 	m.mu.Unlock()
 	started = true
 	go m.reap(mapping.TunName, p)
 	select {
 	case <-p.done:
-		_ = RemoveConfig(mapping.TunName)
+		_ = m.removeConfig(mapping.TunName)
 		return fmt.Errorf("sing-box exited immediately; inspect %s", logPath)
 	case <-time.After(500 * time.Millisecond):
 		return nil
@@ -150,9 +183,18 @@ func (m *Manager) start(node model.SocksNode, mapping model.TunnelMapping) error
 func (m *Manager) Stop(name string) error {
 	unlock := m.lock(name)
 	defer unlock()
-	return m.stop(name)
+	return m.stop(name, false)
 }
-func (m *Manager) stop(name string) error {
+
+// StopForRecovery releases runtime resources but preserves lifecycle evidence
+// until the next attempt or an explicit Stop for this mapping.
+func (m *Manager) StopForRecovery(name string) error {
+	unlock := m.lock(name)
+	defer unlock()
+	return m.stop(name, true)
+}
+
+func (m *Manager) stop(name string, retain bool) error {
 	m.mu.Lock()
 	p := m.procs[name]
 	m.mu.Unlock()
@@ -191,12 +233,46 @@ func (m *Manager) stop(name string) error {
 			_ = p.log.Close()
 		}
 	}
-	return RemoveConfig(name)
+	// Do not keep a command, resolver, secret or log alive just because
+	// file cleanup failed. Stop can retry removal even without a process.
+	if p != nil && !p.running() {
+		var evidence *managedProc
+		if retain {
+			p.lifecycleMu.Lock()
+			evidence = &managedProc{done: p.done, exits: p.exits, restarts: p.restarts, plannedExit: p.plannedExit,
+				lastUnexpectedExit: p.lastUnexpectedExit, lastUnexpectedExitAt: p.lastUnexpectedExitAt}
+			p.lifecycleMu.Unlock()
+		}
+		m.mu.Lock()
+		if retain {
+			m.procs[name] = evidence
+		} else {
+			delete(m.procs, name)
+		}
+		m.mu.Unlock()
+	}
+	return m.removeConfig(name)
+}
+
+// Caller holds the name lock. A failed unlink must not pin the process.
+func (m *Manager) removeConfig(name string) error {
+	err := RemoveConfig(name)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err == nil {
+		delete(m.pendingCleanup, name)
+	} else {
+		if m.pendingCleanup == nil {
+			m.pendingCleanup = make(map[string]struct{})
+		}
+		m.pendingCleanup[name] = struct{}{}
+	}
+	return err
 }
 func (m *Manager) Restart(node model.SocksNode, mapping model.TunnelMapping) error {
 	unlock := m.lock(mapping.TunName)
 	defer unlock()
-	if err := m.stop(mapping.TunName); err != nil {
+	if err := m.stop(mapping.TunName, true); err != nil {
 		return err
 	}
 	return m.start(node, mapping)
@@ -227,6 +303,11 @@ func (m *Manager) StopAll() {
 	names := make([]string, 0, len(m.procs))
 	for name := range m.procs {
 		names = append(names, name)
+	}
+	for name := range m.pendingCleanup {
+		if m.procs[name] == nil {
+			names = append(names, name)
+		}
 	}
 	m.mu.Unlock()
 	for _, name := range names {
@@ -345,12 +426,11 @@ func (p *managedProc) running() bool {
 }
 
 func (m *Manager) Connections(ctx context.Context, name string) (Connections, error) {
-	value, _ := m.locks.LoadOrStore(name, &sync.Mutex{})
-	mu := value.(*sync.Mutex)
-	if err := lockutil.Lock(ctx, mu); err != nil {
+	unlock, err := m.lockContext(ctx, name)
+	if err != nil {
 		return Connections{}, err
 	}
-	defer mu.Unlock()
+	defer unlock()
 	m.mu.Lock()
 	p := m.procs[name]
 	m.mu.Unlock()
@@ -363,12 +443,11 @@ func (m *Manager) Connections(ctx context.Context, name string) (Connections, er
 	return readConnections(ctx, p.apiAddress, p.apiSecret)
 }
 func (m *Manager) CloseConnection(ctx context.Context, name, id string) error {
-	value, _ := m.locks.LoadOrStore(name, &sync.Mutex{})
-	mu := value.(*sync.Mutex)
-	if err := lockutil.Lock(ctx, mu); err != nil {
+	unlock, err := m.lockContext(ctx, name)
+	if err != nil {
 		return err
 	}
-	defer mu.Unlock()
+	defer unlock()
 	m.mu.Lock()
 	p := m.procs[name]
 	m.mu.Unlock()

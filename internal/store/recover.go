@@ -1,12 +1,12 @@
 package store
 
 import (
-	"encoding/json"
 	"fmt"
-	"github.com/lucaswren/s2l/internal/validation"
 	"os"
 	"path/filepath"
 	"sort"
+
+	"github.com/lucaswren/s2l/internal/model"
 )
 
 // A malformed primary must not prevent access to the management UI when a valid
@@ -16,63 +16,42 @@ func (s *Store) recoverCorruptState(original []byte) error {
 	if len(original) > maxBackupBytes {
 		return fmt.Errorf("corrupt state exceeds safe recovery size limit")
 	}
-	items, err := s.ListBackups()
+	dir, err := s.backupDir()
 	if err != nil {
 		return err
 	}
-	if len(items) == 0 {
-		return fmt.Errorf("no valid backup available")
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		return err
 	}
-	var b Backup
+	names := []string{}
+	for _, f := range files {
+		if backupName.MatchString(f.Name()) {
+			names = append(names, f.Name())
+		}
+	}
+	sort.Slice(names, func(i, j int) bool { return backupOlder(names[j], names[i]) })
+	var target model.AppState
 	found := false
-	for _, item := range items {
-		candidate, readErr := s.ReadBackup(item.ID)
-		if readErr != nil || validation.State(candidate.State) != nil {
+	for _, id := range names {
+		candidate, readErr := s.ReadBackup(id)
+		if readErr != nil {
 			continue
 		}
-		data, marshalErr := json.MarshalIndent(candidate.State, "", "  ")
-		if marshalErr != nil || len(data) > 4<<20 {
+		target, err = PrepareRestore(candidate.State)
+		if err != nil {
 			continue
 		}
-		b = candidate
 		found = true
 		break
 	}
 	if !found {
 		return fmt.Errorf("no restorable backup available")
 	}
-	dir, err := s.backupDir()
-	if err != nil {
+	if _, err = s.preservePrimary(dir, "corrupt-*.json", original); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, "corrupt-*.json")
-	if err != nil {
-		return err
-	}
-	keep := false
-	defer func() {
-		f.Close()
-		if !keep {
-			os.Remove(f.Name())
-		}
-	}()
-	if err = f.Chmod(0600); err == nil {
-		_, err = f.Write(original)
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	if err = s.syncDirectory(dir); err != nil {
-		return err
-	}
-	keep = true
-	s.state = RestoreTarget(b.State)
+	s.state = target
 	if err = s.saveLocked(); err != nil {
 		return err
 	}
@@ -92,4 +71,35 @@ func (s *Store) recoverCorruptState(original []byte) error {
 		paths = paths[1:]
 	}
 	return nil
+}
+
+func (s *Store) preservePrimary(dir, pattern string, original []byte) (string, error) {
+	f, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return "", err
+	}
+	keep := false
+	defer func() {
+		f.Close()
+		if !keep {
+			os.Remove(f.Name())
+		}
+	}()
+	if err = f.Chmod(0600); err == nil {
+		_, err = f.Write(original)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return "", err
+	}
+	if err = s.syncDirectory(dir); err != nil {
+		return "", err
+	}
+	keep = true
+	return f.Name(), nil
 }

@@ -212,7 +212,7 @@ func (s *MappingService) checkLocalMappingInRound(ctx context.Context, m model.T
 	alive := s.singbox.IsRunning(m.TunName) && present
 	now := time.Now()
 	if h.startupPending {
-		s.retryStartup(m, h)
+		s.retryStartupContext(ctx, m, h)
 		return
 	}
 	if alive {
@@ -330,7 +330,7 @@ func (s *MappingService) checkLocalMappingInRound(ctx context.Context, m model.T
 	} else {
 		err = s.singbox.Restart(node, m)
 		if err == nil {
-			err = network.WaitInterface(m.TunName, 15*time.Second)
+			err = network.WaitInterfaceContext(ctx, m.TunName, 15*time.Second)
 		}
 		if err == nil {
 			err = s.net.Setup(m)
@@ -340,7 +340,7 @@ func (s *MappingService) checkLocalMappingInRound(ctx context.Context, m model.T
 		}
 	}
 	if err != nil {
-		_ = s.singbox.Stop(m.TunName)
+		err = errors.Join(err, s.singbox.StopForRecovery(m.TunName))
 	}
 	s.mu.Lock()
 	h.finishRecovery(err, time.Now())

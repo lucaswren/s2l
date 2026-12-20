@@ -16,7 +16,14 @@ npm --prefix web ci
 npm --prefix web test
 npm --prefix web run build
 python3 script/check_docs.py
+python3 script/check_private_files.py --all
 ```
+
+## Changes and releases
+
+Before committing, review `git diff --cached` locally and run `python3 script/check_private_files.py` against the index. The optional [pre-commit hook](script/pre-commit) runs the same check. Keep live nodes, credentials, backups, packet captures and diagnostics outside the repository. Use synthetic data in tests. The scanner cannot identify every private value.
+
+For a stable release, update the version in `web/package.json` and its lockfile. Replace the three installed release summaries in `internal/buildinfo/info.go` and update its version test. Keep historical notes in [GitHub Releases](https://github.com/lucaswren/s2l/releases). Publish the tested commit under a numeric tag matching the package version. The updater resolves the stable release to its commit.
 
 Commit `web/dist/` with frontend changes. Keep source files in LF format so Windows and Linux build the same embedded assets. Linux CI also runs race detection, real PPP/IPsec faults, payload-free capture, upgrades and fresh Ubuntu/Debian installations. Tests gated for network namespaces or disposable virtual machines must never be enabled on a production server; see the [development guide](docs/en/development.md).
 

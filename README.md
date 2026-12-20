@@ -18,6 +18,8 @@ S2L runs on a dedicated Linux server. A Go backend and embedded Vue / Element Pl
 
 Three tabs keep daily operation separate: **Lines**, **Monitoring** and **Settings**. [Monitoring](docs/en/operations.md#runtime-monitoring) shows PPP upload/download rates, new and cumulative errors, sample freshness and recent events.
 
+Before updating, review [backup and recovery](docs/en/operations.md#backup-and-recovery). Schedule downtime for mapping restarts.
+
 ## Deployment choices
 
 | Scenario | Select | Behavior |

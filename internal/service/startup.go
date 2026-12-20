@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"github.com/lucaswren/s2l/internal/model"
 	"time"
@@ -19,11 +20,15 @@ func (s *MappingService) scheduleStartupRetry(m model.TunnelMapping, cause error
 	s.mu.Lock()
 	s.health[m.ID] = h
 	s.mu.Unlock()
+	s.snapshotDirty.Store(true)
 	return nil
 }
 
 // Caller owns the per-mapping lifecycle lock, so a user stop cannot race a retry.
 func (s *MappingService) retryStartup(m model.TunnelMapping, h *healthRecord) {
+	s.retryStartupContext(context.Background(), m, h)
+}
+func (s *MappingService) retryStartupContext(ctx context.Context, m model.TunnelMapping, h *healthRecord) {
 	now := time.Now()
 	s.mu.Lock()
 	if now.Before(h.localNext) || !h.recovery.allow(now) {
@@ -38,7 +43,7 @@ func (s *MappingService) retryStartup(m model.TunnelMapping, h *healthRecord) {
 	h.LocalState = "recovering"
 	h.State = "recovering"
 	s.mu.Unlock()
-	err := s.startLocked(m.ID)
+	err := s.startLocked(ctx, m.ID)
 	if err != nil {
 		err = errors.Join(err, s.updateMappingStatus(m.ID, model.StatusRunning, "启动恢复失败，等待自动重试"))
 		s.mu.Lock()

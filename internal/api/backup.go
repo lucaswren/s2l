@@ -9,7 +9,6 @@ import (
 
 	"github.com/lucaswren/s2l/internal/model"
 	"github.com/lucaswren/s2l/internal/store"
-	"github.com/lucaswren/s2l/internal/validation"
 )
 
 func (s *Server) handleBackups(w http.ResponseWriter, r *http.Request) {
@@ -24,6 +23,10 @@ func (s *Server) handleBackups(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		item, err := s.store.CreateBackup()
 		if err != nil {
+			if errors.Is(err, store.ErrCapacity) {
+				writeError(w, 400, "当前配置补全默认选项后超过 4 MiB，请先缩小配置再备份。")
+				return
+			}
 			writeError(w, 500, "cannot save backup")
 			return
 		}
@@ -31,15 +34,25 @@ func (s *Server) handleBackups(w http.ResponseWriter, r *http.Request) {
 	case http.MethodDelete:
 		r.Body = http.MaxBytesReader(w, r.Body, 4096)
 		var body struct {
-			IDs []string `json:"ids"`
+			IDs         []string `json:"ids"`
+			Bulk        bool     `json:"bulk"`
+			ConfirmLast bool     `json:"confirm_last"`
 		}
 		if decodeJSON(r, &body) != nil || len(body.IDs) == 0 || len(body.IDs) > 10 {
 			writeError(w, 400, "invalid backup selection")
 			return
 		}
 		s.mutationMu.Lock()
-		defer s.mutationMu.Unlock()
-		if err := s.store.DeleteBackups(body.IDs); err != nil {
+		var err error
+		if body.Bulk {
+			err = s.store.CleanupBackups(body.IDs)
+		} else if body.ConfirmLast && len(body.IDs) == 1 {
+			err = s.store.DeleteBackupConfirmed(body.IDs[0])
+		} else {
+			err = s.store.DeleteBackups(body.IDs)
+		}
+		s.mutationMu.Unlock()
+		if err != nil {
 			writeError(w, 409, "备份清理失败，请刷新列表后重试")
 			return
 		}
@@ -50,12 +63,11 @@ func (s *Server) handleBackups(w http.ResponseWriter, r *http.Request) {
 }
 
 type restoreRequest struct {
+	AllowArchive   bool   `json:"allow_archive"`
 	ID             string `json:"id"`
 	Revision       string `json:"revision"`
 	BackupRevision string `json:"backup_revision"`
 }
-
-func validateBackup(state model.AppState) error { return validation.State(state) }
 
 type configChange struct {
 	Kind               string `json:"kind"`
@@ -142,43 +154,42 @@ func (s *Server) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "invalid json")
 		return
 	}
-	// Serializes with state edits and excludes startup/recovery, including its validation window.
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
-	apply := func() {
-		if r.Context().Err() != nil {
-			writeError(w, 408, "rollback request canceled before commit")
-			return
-		}
+	// Preview compares independent immutable snapshots. Commit reads both
+	// again under the mutation gate and checks both revisions.
+	apply := func(w http.ResponseWriter) {
 		b, err := s.store.ReadBackup(body.ID)
 		if err != nil {
 			writeError(w, 400, "backup missing or invalid")
 			return
 		}
-		if err = validateBackup(b.State); err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		current := s.store.Snapshot()
 		if r.URL.Path == "/api/backups/preview" {
+			target, err := store.PrepareRestore(b.State)
+			if err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
+			current := s.store.Snapshot()
 			stopped := true
 			for _, m := range current.Mappings {
 				if m.Status != model.StatusStopped {
 					stopped = false
 				}
 			}
-			writeJSON(w, 200, map[string]any{"revision": store.Revision(current), "backup_revision": store.Revision(b.State), "changes": backupChanges(current, store.RestoreTarget(b.State)), "can_restore": stopped, "scope": "nodes and mappings; system account, SSH, IPsec and listener settings are unchanged"})
+			_, undoErr := store.PrepareRestore(current)
+			writeJSON(w, 200, map[string]any{"archive_required": errors.Is(undoErr, store.ErrCapacity), "revision": store.Revision(current), "backup_revision": store.Revision(b.State), "changes": backupChanges(current, target), "can_restore": stopped, "scope": "nodes and mappings; system account, SSH, IPsec and listener settings are unchanged"})
 			return
 		}
 		if body.BackupRevision == "" || store.Revision(b.State) != body.BackupRevision {
 			writeError(w, 409, "backup changed; preview again")
 			return
 		}
-		if err = s.store.RestoreContext(r.Context(), b.State, body.Revision); err != nil {
+		if err = committedResult(w, s.store.RestoreWithArchive(r.Context(), b.State, body.Revision, body.AllowArchive)); err != nil {
 			code := 500
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				code = 408
-			} else if errors.Is(err, store.ErrChanged) || errors.Is(err, store.ErrActive) {
+			} else if errors.Is(err, store.ErrInvalidRestore) {
+				code = 400
+			} else if errors.Is(err, store.ErrUndoRequired) || errors.Is(err, store.ErrChanged) || errors.Is(err, store.ErrActive) {
 				code = 409
 			}
 			writeError(w, code, err.Error())
@@ -186,9 +197,9 @@ func (s *Server) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, 200, map[string]string{"message": "配置已恢复；所有映射保持停止，请按需启动"})
 	}
-	if s.svc != nil {
-		s.svc.SynchronizeState(apply)
-	} else {
-		apply()
+	if r.URL.Path == "/api/backups/preview" {
+		apply(w)
+		return
 	}
+	s.lockedMutation(w, r, apply)
 }

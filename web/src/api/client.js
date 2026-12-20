@@ -29,6 +29,9 @@ async function request(path, options = {}) {
   if (data === null || typeof data !== "object") {
     throw new Error(tr("服务器返回了无效数据，请刷新后重试"));
   }
+  if (res.headers?.get("X-S2L-Durability") === "unconfirmed") {
+    globalThis.window?.dispatchEvent(new Event("s2l-durability-warning"));
+  }
   const revision=res.headers?.get("ETag");if(revision && !Array.isArray(data))Object.defineProperty(data,"_revision",{value:revision});
   return data;
 }
@@ -125,7 +128,7 @@ export const api = {
   saveTimeSettings: (body) => request("/api/settings/time", {method:"POST", body:JSON.stringify(body)}),
   backups: () => request("/api/backups"),
   createBackup: () => request("/api/backups", {method:"POST",body:"{}"}),
-  deleteBackups: (ids) => request("/api/backups", {method:"DELETE",body:JSON.stringify({ids})}),
+  deleteBackups: (ids, confirmLast=false, bulk=false) => request("/api/backups", {method:"DELETE",body:JSON.stringify({ids,confirm_last:confirmLast,bulk})}),
   previewBackup: (id) => request("/api/backups/preview", {method:"POST",body:JSON.stringify({id})}),
   restoreBackup: (body) => request("/api/backups/restore", {method:"POST",body:JSON.stringify(body)}),
   debugAnalysis: () => request("/api/debug/analysis"),
@@ -142,7 +145,15 @@ export const api = {
   saveNode: (body,revision) =>
     request("/api/nodes", { method: "POST",
       headers: revision ? {"If-Match":revision} : {}, body: JSON.stringify(body) }),
-  deleteNode: (id) => request(`/api/nodes/${id}`, { method: "DELETE" }),
+  deletionTarget: (kind, id) => request(`/api/${kind}/${id}?confirm-delete=1`),
+  deleteConfirmed: (kind, target) => {
+    if (!target._revision || (kind === "mappings" && !target.status)) {
+      throw new Error(tr("无法确认当前版本，请刷新后重试"));
+    }
+    const headers = {"If-Match": target._revision};
+    if (kind === "mappings") headers["X-Expected-Status"] = target.status;
+    return request(`/api/${kind}/${target.id}`, {method: "DELETE", headers});
+  },
   importNodes: (body) =>
     request("/api/nodes/import", {
       method: "POST",
@@ -165,7 +176,6 @@ export const api = {
   saveMapping: (body,revision) =>
     request("/api/mappings", { method: "POST",
       headers: revision ? {"If-Match":revision} : {}, body: JSON.stringify(body) }),
-  deleteMapping: (id) => request(`/api/mappings/${id}`, { method: "DELETE" }),
   importMappings: (body) =>
     request("/api/mappings/import", {
       method: "POST",

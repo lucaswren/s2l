@@ -62,6 +62,7 @@ type baseline struct {
 	sessionsKnown bool
 	traffic       model.TunTraffic
 	at            time.Time
+	trafficPID    int
 	exitIP        string
 	repairs       uint64
 	exits         uint64
@@ -97,13 +98,14 @@ func (s *Store) RecordDiagnostic(id string, result model.MappingDiagnostic) {
 }
 
 type Store struct {
-	mu         sync.Mutex
-	rows       map[string][]Bucket
-	previous   map[string]baseline
-	path       string
-	lastFlush  time.Time
-	warning    string
-	loadNotice string
+	mu             sync.Mutex
+	rows           map[string][]Bucket
+	previous       map[string]baseline
+	path           string
+	lastFlush      time.Time
+	lastCollection time.Time
+	warning        string
+	loadNotice     string
 }
 
 func New(path string) *Store {
@@ -176,6 +178,14 @@ func count(c *Counts, p model.ProtocolHealth, last *time.Time) {
 func (s *Store) Record(status model.SystemStatus, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// A stale full snapshot must not roll back process/session baselines,
+	// resurrect removed mappings or drop a newer mapping's history.
+	if !status.CollectedAt.IsZero() {
+		if !status.CollectedAt.After(s.lastCollection) {
+			return
+		}
+		s.lastCollection = status.CollectedAt
+	}
 	active := map[string]bool{}
 	traffic := map[string]model.TunTraffic{}
 	for _, t := range status.TunTraffic {
@@ -244,27 +254,38 @@ func (s *Store) Record(status model.SystemStatus, now time.Time) {
 			old.sessions = keys
 			old.sessionsKnown = true
 		}
-		t := traffic[m.TunName]
-		elapsed := now.Sub(old.at).Seconds()
-		if !old.at.IsZero() && elapsed > 0 && elapsed <= 30 && t.Error == "" && old.traffic.Error == "" && old.pid == pid && pid != 0 {
-			if t.RxBytes >= old.traffic.RxBytes {
-				v := uint64(float64(t.RxBytes-old.traffic.RxBytes) / elapsed)
-				if v > b.RxPeakBPS {
-					b.RxPeakBPS = v
+		collected := status.CollectedAt
+		if collected.IsZero() {
+			collected = now
+		}
+		if collected.After(old.at) {
+			t, present := traffic[m.TunName]
+			elapsed := collected.Sub(old.at).Seconds()
+			if !old.at.IsZero() && elapsed > 0 && elapsed <= 30 && present && t.Error == "" && old.traffic.Error == "" && old.trafficPID == pid && pid != 0 {
+				if t.RxBytes >= old.traffic.RxBytes {
+					v := uint64(float64(t.RxBytes-old.traffic.RxBytes) / elapsed)
+					if v > b.RxPeakBPS {
+						b.RxPeakBPS = v
+					}
+				}
+				if t.TxBytes >= old.traffic.TxBytes {
+					v := uint64(float64(t.TxBytes-old.traffic.TxBytes) / elapsed)
+					if v > b.TxPeakBPS {
+						b.TxPeakBPS = v
+					}
 				}
 			}
-			if t.TxBytes >= old.traffic.TxBytes {
-				v := uint64(float64(t.TxBytes-old.traffic.TxBytes) / elapsed)
-				if v > b.TxPeakBPS {
-					b.TxPeakBPS = v
-				}
+			old.traffic = t
+			old.trafficPID = pid
+			if !present {
+				old.trafficPID = 0
 			}
+			old.at = collected
 		}
 		old.pid = pid
 		old.repairs = h.RepairSuccesses
 		old.exits = h.Process.Exits
-		old.traffic = t
-		old.at = now
+
 		s.previous[m.ID] = old
 		if len(rows) > maxBuckets {
 			rows = rows[len(rows)-maxBuckets:]

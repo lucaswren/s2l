@@ -8,6 +8,7 @@ import (
 	"net"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lucaswren/s2l/internal/debuglog"
@@ -23,6 +24,8 @@ import (
 	"github.com/lucaswren/s2l/internal/validation"
 )
 
+const concurrentStarts = 3
+
 // MappingService 编排「sing-box + 网络规则 + L2TP」整条链路
 type MappingService struct {
 	store           *store.Store
@@ -37,6 +40,7 @@ type MappingService struct {
 	operations      *operations.Store
 	sessions        sessionTracker
 	sessionRefresh  chan struct{}
+	snapshotDirty   atomic.Bool
 	snapshotMu      sync.Mutex
 	snapshot        model.SystemStatus
 	snapshotAt      time.Time
@@ -49,6 +53,7 @@ type MappingService struct {
 	stateGate       sync.RWMutex // state edits exclude lifecycle work; independent mappings share read access
 	operationMu     sync.Mutex
 	operationLocks  map[string]*mappingLock
+	startSlots      chan struct{}
 	lifecycleMu     sync.Mutex // xl2tpd configuration and persisted active set form one transaction
 	inflight        map[string]bool
 	health          map[string]*healthRecord
@@ -65,6 +70,7 @@ func NewMappingService(
 ) *MappingService {
 	s := &MappingService{
 		store:          st,
+		startSlots:     make(chan struct{}, concurrentStarts),
 		operations:     operations.New(filepath.Join(st.DataDir(), "operations.json")),
 		history:        history.New(filepath.Join(st.DataDir(), "health-history.json")),
 		singbox:        sb,
@@ -95,7 +101,9 @@ func (s *MappingService) EnsureL2TP() {
 }
 
 // RestoreRunning 开机/进程重启后，按 state.json 中 status=running 的映射自动拉起
-func (s *MappingService) RestoreRunning() {
+func (s *MappingService) RestoreRunning() { s.RestoreRunningContext(context.Background()) }
+
+func (s *MappingService) RestoreRunningContext(ctx context.Context) {
 	var ids []string
 	for _, m := range s.store.ListMappings() {
 		if m.Status == model.StatusRunning {
@@ -107,23 +115,49 @@ func (s *MappingService) RestoreRunning() {
 		return
 	}
 	debuglog.Default.Printf("restore: bringing up %d mapping(s)...", len(ids))
+	jobs := make(chan string)
+	var workers sync.WaitGroup
+	for range min(concurrentStarts, len(ids)) {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for id := range jobs {
+				restored, err := s.restoreMappingContext(ctx, id)
+				if !restored {
+					continue
+				}
+				if err != nil {
+					debuglog.Default.Printf("restore: mapping %s failed: %v", id, err)
+					continue
+				}
+				debuglog.Default.Printf("restore: mapping %s ok", id)
+			}
+		}()
+	}
+	defer workers.Wait()
+	defer close(jobs)
 	for _, id := range ids {
-		restored, err := s.restoreMapping(id)
-		if !restored {
-			continue
+		select {
+		case jobs <- id:
+		case <-ctx.Done():
+			return
 		}
-		if err != nil {
-			debuglog.Default.Printf("restore: mapping %s failed: %v", id, err)
-			continue
-		}
-		debuglog.Default.Printf("restore: mapping %s ok", id)
 	}
 }
 
 func (s *MappingService) restoreMapping(id string) (bool, error) {
-	s.stateGate.RLock()
+	return s.restoreMappingContext(context.Background(), id)
+}
+
+func (s *MappingService) restoreMappingContext(ctx context.Context, id string) (bool, error) {
+	if err := lockutil.RLock(ctx, &s.stateGate); err != nil {
+		return false, err
+	}
 	defer s.stateGate.RUnlock()
-	unlock := s.lockMapping(id)
+	unlock, lockErr := s.acquireMappingLock(ctx, id)
+	if lockErr != nil {
+		return false, lockErr
+	}
 	defer unlock()
 	s.mu.Lock()
 	shuttingDown := s.shuttingDown
@@ -133,7 +167,7 @@ func (s *MappingService) restoreMapping(id string) (bool, error) {
 	if !ok || m.Status != model.StatusRunning || shuttingDown || alreadyStarted {
 		return false, nil
 	}
-	err := s.startLocked(id)
+	err := s.startLocked(ctx, id)
 	if err != nil && network.ValidateMapping(m) == nil && m.L2TPUser != "" && m.L2TPPass != "" {
 		if _, ok := s.store.GetNode(m.NodeID); ok {
 			err = errors.Join(err, s.scheduleStartupRetry(m, err))
@@ -152,9 +186,18 @@ func (s *MappingService) SynchronizeState(change func()) {
 
 // Start 启动一条映射：sing-box → 策略路由/iptables → L2TP 账号
 func (s *MappingService) Start(id string) error {
-	s.stateGate.RLock()
+	return s.StartContext(context.Background(), id)
+}
+
+func (s *MappingService) StartContext(ctx context.Context, id string) error {
+	if err := lockutil.RLock(ctx, &s.stateGate); err != nil {
+		return err
+	}
 	defer s.stateGate.RUnlock()
-	unlock := s.lockMapping(id)
+	unlock, lockErr := s.acquireMappingLock(ctx, id)
+	if lockErr != nil {
+		return lockErr
+	}
 	defer unlock()
 	s.mu.Lock()
 	shuttingDown := s.shuttingDown
@@ -162,11 +205,22 @@ func (s *MappingService) Start(id string) error {
 	if shuttingDown {
 		return fmt.Errorf("service is shutting down")
 	}
-	return s.startLocked(id)
+	return s.startLocked(ctx, id)
 }
 
-func (s *MappingService) startLocked(id string) error {
-	s.lifecycleMu.Lock()
+func (s *MappingService) startLocked(ctx context.Context, id string) error {
+	defer s.snapshotDirty.Store(true)
+	started := time.Now()
+	select {
+	case s.startSlots <- struct{}{}:
+		defer func() { <-s.startSlots }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := lockutil.Lock(ctx, &s.lifecycleMu); err != nil {
+		return err
+	}
+	defer func() { debuglog.Default.Printf("startup: mapping %s total=%s", id, time.Since(started)) }()
 	defer s.lifecycleMu.Unlock()
 	m, ok := s.store.GetMapping(id)
 	if !ok {
@@ -203,6 +257,9 @@ func (s *MappingService) startLocked(id string) error {
 		return nil
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	delete(s.health, id)
 	s.mu.Unlock()
@@ -213,19 +270,30 @@ func (s *MappingService) startLocked(id string) error {
 		return fmt.Errorf("pre-start cleanup: %w", err)
 	}
 
-	previousActive := s.activeAfter(m, false)
 	if node.IsWAN() {
 		if err := s.net.EnableWANResetGuard(); err != nil {
-			return s.failStart(m, previousActive, fmt.Errorf("WAN reset guard: %w", err))
+			return s.failStart(m, s.activeAfter(m, false), fmt.Errorf("WAN reset guard: %w", err))
 		}
 	}
-	if err := s.singbox.Start(node, m); err != nil {
-		return s.failStart(m, previousActive, fmt.Errorf("sing-box: %w", err))
+	// The per-ID lock and stateGate still reserve this mapping's unique
+	// TUN, table and subnet. Only process creation and TUN wait overlap.
+	err := s.prepareRuntime(func() error {
+		if err := s.singbox.Start(node, m); err != nil {
+			return fmt.Errorf("sing-box: %w", err)
+		}
+		if err := network.WaitInterfaceContext(ctx, m.TunName, 15*time.Second); err != nil {
+			return fmt.Errorf("tun: %w; enable Debug and export logs from settings", err)
+		}
+		return nil
+	})
+	// Other mappings may have committed or stopped while the lock was released.
+	previousActive := s.activeAfter(m, false)
+	debuglog.Default.Printf("startup: mapping %s preparation=%s", id, time.Since(started))
+	if err == nil {
+		err = ctx.Err()
 	}
-	// TUN 由 sing-box 异步创建，必须等网卡就绪再加策略路由
-	if err := network.WaitInterface(m.TunName, 15*time.Second); err != nil {
-		msg := fmt.Sprintf("%v; enable Debug and export logs from settings", err)
-		return s.failStart(m, previousActive, fmt.Errorf("tun: %s", msg))
+	if err != nil {
+		return s.failStart(m, previousActive, err)
 	}
 	if err := s.net.Setup(m); err != nil {
 		return s.failStart(m, previousActive, fmt.Errorf("network: %w", err))
@@ -251,6 +319,13 @@ func (s *MappingService) startLocked(id string) error {
 	s.health[id] = &healthRecord{UpstreamHealth: model.UpstreamHealth{State: "checking", UDPPolicy: m.EffectiveUDPPolicy(), TunName: m.TunName, LocalState: "healthy", LocalCheckedAt: time.Now()}}
 	s.mu.Unlock()
 	return nil
+}
+
+// Caller owns lifecycleMu. Always reacquire it before commit or rollback.
+func (s *MappingService) prepareRuntime(prepare func() error) error {
+	s.lifecycleMu.Unlock()
+	defer s.lifecycleMu.Lock()
+	return prepare()
 }
 
 // Stop 停止映射并清理网络 / 进程 / L2TP
@@ -315,12 +390,21 @@ func (s *MappingService) updateMappingStatus(id, status, message string) error {
 }
 
 func (s *MappingService) DeleteMapping(id string) error {
+	return s.DeleteMappingIf(id, nil)
+}
+
+// DeleteMappingIf checks the confirmed version before touching runtime resources.
+func (s *MappingService) DeleteMappingIf(id string, matches func(model.TunnelMapping) bool) error {
 	s.stateGate.Lock()
 	defer s.stateGate.Unlock()
 	unlock := s.lockMapping(id)
 	defer unlock()
-	if _, ok := s.store.GetMapping(id); !ok {
+	m, ok := s.store.GetMapping(id)
+	if !ok {
 		return fmt.Errorf("mapping not found")
+	}
+	if matches != nil && !matches(m) {
+		return store.ErrChanged
 	}
 	if err := s.stopLocked(id); err != nil {
 		return err
@@ -329,6 +413,7 @@ func (s *MappingService) DeleteMapping(id string) error {
 }
 
 func (s *MappingService) stopLocked(id string) error {
+	defer s.snapshotDirty.Store(true)
 	s.lifecycleMu.Lock()
 	defer s.lifecycleMu.Unlock()
 

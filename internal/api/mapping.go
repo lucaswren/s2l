@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/lucaswren/s2l/internal/model"
@@ -58,7 +59,7 @@ func (s *Server) handleMappingByID(w http.ResponseWriter, r *http.Request) {
 		var err error
 		switch body.Action {
 		case "start":
-			err = s.svc.Start(id)
+			err = s.svc.StartContext(r.Context(), id)
 		case "stop":
 			err = s.svc.Stop(id)
 		case "retry-recovery":
@@ -88,10 +89,22 @@ func (s *Server) handleMappingByID(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "mapping not found")
 			return
 		}
-		writeResource(w, m)
+		if r.URL.Query().Get("confirm-delete") == "1" {
+			writeResource(w, s.mappingVersion(m), redactMapping(m))
+		} else {
+			writeResource(w, s.mappingVersion(m), m)
+		}
 	case http.MethodDelete:
+		matches := func(m model.TunnelMapping) bool {
+			rev, status := r.Header.Get("If-Match"), r.Header.Get("X-Expected-Status")
+			return (rev == "" || rev == `"`+resourceRevision(s.mappingVersion(m))+`"`) && (status == "" || status == m.Status)
+		}
 		if s.svc != nil {
-			if err := s.svc.DeleteMapping(id); err != nil {
+			if err := committedResult(w, s.svc.DeleteMappingIf(id, matches)); err != nil {
+				if err == store.ErrChanged {
+					writeError(w, 409, "配置已被其他页面修改，请重新打开编辑后再保存")
+					return
+				}
 				writeError(w, http.StatusBadRequest, err.Error())
 				return
 			}
@@ -103,11 +116,15 @@ func (s *Server) handleMappingByID(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "mapping not found")
 			return
 		}
+		if !matches(m) {
+			writeError(w, 409, "配置已被其他页面修改，请重新打开编辑后再保存")
+			return
+		}
 		if m.Status != model.StatusStopped {
 			writeError(w, http.StatusServiceUnavailable, "mapping service unavailable; cannot clean up active mapping")
 			return
 		}
-		if err := s.store.DeleteMapping(id); err != nil {
+		if err := committedResult(w, s.store.DeleteMapping(id)); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -115,6 +132,27 @@ func (s *Server) handleMappingByID(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
+}
+
+// A mapping edit depends on both its persisted settings and the exit.
+func (s *Server) mappingVersion(m model.TunnelMapping) any {
+	node, _ := s.store.GetNode(m.NodeID)
+	m.Status, m.ErrorMsg = "", ""
+	return struct {
+		Mapping model.TunnelMapping
+		Node    model.SocksNode
+	}{m, node}
+}
+
+// The client confirms this exact effective plan. A newly generated mapping
+// ID is deliberately excluded because it is allocated separately on save.
+func (s *Server) mappingPlan(old, next model.TunnelMapping, target model.SocksNode) string {
+	next.Status, next.ErrorMsg = "", ""
+	return strconv.Quote("plan-" + resourceRevision(struct {
+		Previous any
+		Next     model.TunnelMapping
+		Target   model.SocksNode
+	}{s.mappingVersion(old), next, target}))
 }
 
 func (s *Server) createOrUpdateMapping(w http.ResponseWriter, r *http.Request) {
@@ -132,17 +170,41 @@ func (s *Server) createOrUpdateMapping(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	old, exists := s.store.GetMapping(m.ID)
+	expected := r.Header.Get("If-Match")
 	node, ok := s.store.GetNode(m.NodeID)
 	if !ok {
+		if expected != "" {
+			writeError(w, 409, "配置已被其他页面修改，请重新打开编辑后再保存")
+			return
+		}
 		writeError(w, http.StatusBadRequest, "node not found")
 		return
 	}
-	if node.IsWAN() && m.UDPPolicy == "" {
-		if previous, exists := s.store.GetMapping(m.ID); exists {
-			m.UDPPolicy = previous.EffectiveUDPPolicy()
-		}
+	if node.IsWAN() && m.UDPPolicy == "" && exists {
+		m.UDPPolicy = old.EffectiveUDPPolicy()
 	}
 	m = m.ManagedLineSettings(node)
+	preview := r.URL.Query().Get("preview") == "1"
+	if preview || strings.HasPrefix(expected, `"plan-`) {
+		plan := s.mappingPlan(old, m, node)
+		if preview {
+			w.Header().Set("ETag", plan)
+		}
+		if strings.HasPrefix(expected, `"plan-`) && expected != plan {
+			writeError(w, 409, "配置已被其他页面修改，请重新打开编辑后再保存")
+			return
+		}
+	}
+	if expected != "" && !strings.HasPrefix(expected, `"plan-`) {
+		if !exists {
+			writeError(w, 409, "配置已删除，请重新加载列表")
+			return
+		}
+		if !revisionMatches(w, r, s.mappingVersion(old)) {
+			return
+		}
+	}
 	if err := checkMappingConflicts(s.store, m); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -153,8 +215,8 @@ func (s *Server) createOrUpdateMapping(w http.ResponseWriter, r *http.Request) {
 		m.ID = newID("map_")
 		m.Status = model.StatusStopped
 	} else {
-		existing, ok := s.store.GetMapping(m.ID)
-		if ok {
+		existing := old
+		if exists {
 			if existing.Status != model.StatusStopped {
 				changed := !validation.SameMappingSettings(existing, m)
 				if changed {
@@ -169,14 +231,11 @@ func (s *Server) createOrUpdateMapping(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	old, exists := s.store.GetMapping(m.ID)
-	if !exists && r.Header.Get("If-Match") != "" {
-		writeError(w, 409, "配置已删除，请重新加载列表")
+	if !exists && m.ID == "import" {
+		writeError(w, 400, "reserved id")
 		return
 	}
-	if exists && !revisionMatches(w, r, old) {
-		return
-	}
+
 	if !validGroup(m.Group) {
 		writeError(w, 400, "分组名称无效")
 		return
@@ -190,7 +249,7 @@ func (s *Server) createOrUpdateMapping(w http.ResponseWriter, r *http.Request) {
 	if s.previewChange(w, r, old, m, m.NodeID) {
 		return
 	}
-	if err := s.store.UpsertMapping(m); err != nil {
+	if err := committedResult(w, s.store.UpsertMapping(m)); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}

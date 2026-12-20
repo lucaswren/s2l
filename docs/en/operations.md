@@ -163,7 +163,7 @@ For an existing default `/opt/s2l` installation, run:
 curl -fsSL https://raw.githubusercontent.com/lucaswren/s2l/main/script/remote_update.sh | sudo bash
 ```
 
-The SSH command streams upgrade logs and exits with the worker result. The upgrade continues if SSH disconnects. Reconnect and run `sudo bash /opt/s2l/remote_update.sh --follow` to resume viewing, use `--status` to print the saved result, or pass `--detach` to launch without waiting. Restarting mappings can disconnect SSH sessions that use those mappings. If the installed script is still from an older version, repeat the download command with `sudo bash -s -- --follow` to reconnect.
+The SSH command streams upgrade logs and exits with the worker result. The upgrade continues if SSH disconnects. Reconnect and run `sudo bash /opt/s2l/remote_update.sh --follow` to resume viewing, use `--status` to print the saved result, or pass `--detach` to launch without waiting. Restarting mappings can disconnect SSH sessions that use those mappings.
 
 The updater requires the dependency receipt created by this installer and checks that conntrack and nftables are available before stopping services.
 
@@ -171,7 +171,7 @@ The updater downloads and builds before stopping services, then creates a privat
 
 If an upgrade fails after stopping services, it attempts to restore backed-up files and keeps PPP services stopped with guards in place. This is not an automatic return to service: inspect the printed backup path and logs, then retry or recover manually. Interrupted downloads/builds leave services running. The script does not change Nginx, SSH, the Go toolchain or sing-box. It requires the standard file paths and a local backend listener; custom deployments use the manual procedure.
 
-The remote command selects the latest stable release, pins its commit and executes downloaded code as root. Review it before use; set `S2L_REF` to a reviewed commit using `sudo env S2L_REF=COMMIT bash` instead of `sudo bash`. After the first upgrade, `s2l 11` invokes the same updater. From a reviewed local checkout, use `sudo bash script/update.sh`.
+The remote command selects the latest stable release, pins its commit and executes downloaded code as root. Review it before use; set `S2L_REF` to a reviewed commit using `sudo env S2L_REF=COMMIT bash` instead of `sudo bash`. `s2l 11` invokes the same updater. From a reviewed local checkout, use `sudo bash script/update.sh`.
 
 ### Reviewed source and custom deployments
 
@@ -289,7 +289,7 @@ Enabled by default under **Settings → Backup and troubleshooting**. Export a s
 
 Collection retains pre-fault status and process logs, post-detection routing/firewall/session snapshots and a short IPv4 header-only capture. Captures are limited to 20 seconds or 4096 packets, with a ten-minute per-mapping cooldown and eight retained reports. Reports survive service restarts. Missing tcpdump degrades to snapshots and logs; it does not prevent tunnel operation.
 
-Evidence collection does not restart mappings or switch exits. Application payload and L2TP/PPP authentication are excluded, but network addresses remain; review archives before sharing. Automatic checks cannot detect every client/router fault, and packet capture starts after detection. This is separate from temporary Debug recording. See [technical collection details (Simplified Chinese)](../../DEBUG-AND-STABILITY.zh-Hans.md#故障自动取证).
+Evidence collection does not restart mappings or switch exits. Application payload and L2TP/PPP authentication are excluded, but network addresses remain; review archives before sharing. Automatic checks cannot detect every client/router fault, and packet capture starts after detection. This is separate from temporary Debug recording. See [technical collection details (Simplified Chinese)](../zh-Hans/stability.md#故障自动取证).
 
 ## Mapping options and Debug
 
@@ -297,7 +297,7 @@ Mappings retain upload/download bandwidth limits, groups and optional connection
 
 Each mapping has a private loopback TCP resolver using Cloudflare DoH and Google TCP DNS through the mapping’s selected SOCKS5 node or bound Local WAN interface. An error starts the alternate immediately; after 300 ms without an answer, it races the alternate and accepts the first valid answer. Fallback works in both directions; losing requests are cancelled. Valid NXDOMAIN does not trigger fallback. Both failing returns SERVFAIL, never direct DNS or a different node. sing-box owns caching. Live resolver counters and independent health probes remain separate. See [client DNS setup](clients.md).
 
-The network test dialog supports a separate HTTPS host:port check; its results do not update automatic node health. Enable Debug, reproduce the real client issue, then inspect the timeline or export a ZIP. Debug is off by default: troubleshooting logs and resource samples are not retained while off. Node/mapping backups retain the latest 10 versions; stop all mappings before rollback. Local recovery allows three attempts per ten minutes, then a five-minute cooldown and a trial; two stable minutes reset the budget. See the [detailed stability notes (Simplified Chinese)](../../DEBUG-AND-STABILITY.zh-Hans.md).
+The network test dialog supports a separate HTTPS host:port check; its results do not update automatic node health. Enable Debug, reproduce the real client issue, then inspect the timeline or export a ZIP. Debug is off by default: troubleshooting logs and resource samples are not retained while off. Node/mapping backups retain up to 10 usable versions; stop all mappings before rollback. Local recovery allows three attempts per ten minutes, then a five-minute cooldown and a trial; two stable minutes reset the budget. See the [detailed stability notes (Simplified Chinese)](../zh-Hans/stability.md).
 
 Local liveness is scheduled every five seconds in a separate four-worker pool. Recovery backs off 5–60 seconds independently of upstream probes. Per-mapping locks serialize start/stop/delete/recovery; state reads do not wait on slow lifecycle locks. State edits still coordinate with lifecycle work, and stale probes are discarded.
 
@@ -406,3 +406,14 @@ Open **Diagnostics & setup** from the page header. **Path tests** runs server-si
 In **Settings → Access & account**, set the **VPN dial address** to the IPv4 address or DNS hostname clients can reach, without a scheme or port. It is stored in `vpn_address`, separate from the management URL. Saving it updates the guide and copied connection parameters immediately. Clearing it prompts the operator to configure an address before copying.
 
 **Dial timeline** queries the Linux system journal on demand for xl2tpd, PPP and S2L strongSwan events. It returns up to 60 recognized events from the current boot and the last 30 minutes. Log messages, peers, usernames and credentials are omitted. Multiple sessions can be interleaved. The same tab shows the current local UDP listeners and the selected mapping’s latest independent TCP egress probe. Listener status alone cannot establish public reachability. If the journal is unavailable or shows no events, use an authorized ingress capture to check UDP reachability. Verify exit reachability separately with Path tests and the actual client.
+
+## Backup and recovery
+
+1. **Prepare.** Save a private off-host copy of the installation and data directory. Dashboard backups contain node and mapping credentials. They do not restore system files or administrator settings.
+2. **Preview.** Stop all mappings. Check the target and changed credentials. Manual backup and restore reject states over 4 MiB after applying defaults. If an edit conflicts with another change, reload and preview again.
+3. **Restore.** If the current state exceeds that limit, confirmation saves the original as `backups/preserved-*.json`. The dashboard cannot undo this replacement. Check the recovered mappings before starting them. If `state.json` is missing, resolve the recovery warning before upgrading. Keep damaged files and standalone originals for offline inspection.
+4. **Clean up.** Rotation counts up to ten usable backups. Bulk cleanup protects both the latest usable backup and the latest recoverable nonempty one. Deleting the last nonempty backup requires separate confirmation. Damaged files and standalone originals remain on disk. Check available space.
+
+### Audit records
+
+At 1 MiB, audit-only changes can go to `operations.json.audit` until the next full save. Stop S2L before copying `operations.json` and any adjacent `operations.json.audit` and `operations.json.audit.required` files as a set. The marker tracks the confirmed event number. If a required file is missing, corrupt or behind, preserve the originals and restore a consistent set before restarting. Do not delete the marker to clear a warning.

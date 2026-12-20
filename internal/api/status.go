@@ -18,6 +18,12 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st := s.svc.CachedStatus()
+	if r.Header.Get("X-S2L-Status") == "readiness" {
+		ready := readinessStatus(st, s.svc.StartupComplete())
+		ready["recovery_pending"] = s.store.RecoveryPending()
+		writeJSON(w, http.StatusOK, ready)
+		return
+	}
 	mappings := redactMappings(st.Mappings)
 	if mappings == nil {
 		mappings = []model.TunnelMapping{}
@@ -45,4 +51,21 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"tun_traffic":            traffic,
 		"singbox_pids":           pids,
 	})
+}
+
+// Limit upgrade checks to the local evidence consumed by verify_update.py.
+func readinessStatus(st model.SystemStatus, complete bool) map[string]any {
+	mappings := make([]map[string]string, 0, len(st.Mappings))
+	health := make(map[string]map[string]string, len(st.Mappings))
+	pids := make(map[string]int, len(st.Mappings))
+	for _, m := range st.Mappings {
+		mappings = append(mappings, map[string]string{"id": m.ID, "tun_name": m.TunName, "status": m.Status})
+		if h, ok := st.UpstreamHealth[m.ID]; ok {
+			health[m.ID] = map[string]string{"local_state": h.LocalState}
+		}
+		if pid, ok := st.SingboxPIDs[m.TunName]; ok {
+			pids[m.TunName] = pid
+		}
+	}
+	return map[string]any{"startup_complete": complete, "mappings": mappings, "upstream_health": health, "singbox_pids": pids}
 }

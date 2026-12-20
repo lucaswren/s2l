@@ -1,6 +1,8 @@
 package api
 
 import (
+	"bytes"
+	"io"
 	"io/fs"
 	"mime"
 	"net/http"
@@ -129,31 +131,73 @@ func (s *Server) Handler() http.Handler {
 	return s.withAuth(s.withUpdateProtection(s.withAudit(s.withMutations(mux))))
 }
 
-// Keep validation and writes atomic across API requests. State edits also share
-// the lifecycle lock so a node/mapping cannot change while Start reads it.
+// Buffer non-streaming JSON replies until configuration locks are released.
+type mutationResponse struct {
+	header http.Header
+	code   int
+	bytes.Buffer
+}
+
+func (w *mutationResponse) Header() http.Header { return w.header }
+func (w *mutationResponse) WriteHeader(code int) {
+	if w.code == 0 {
+		w.code = code
+	}
+}
+
+// Validation and writes share the lifecycle lock with configuration edits.
 func (s *Server) withMutations(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := strings.TrimRight(r.URL.Path, "/")
 		resource := r.URL.Path == "/api/nodes" || strings.HasPrefix(r.URL.Path, "/api/nodes/") ||
 			r.URL.Path == "/api/mappings" || strings.HasPrefix(r.URL.Path, "/api/mappings/")
-		if !resource || (r.Method != http.MethodPost && r.Method != http.MethodDelete) || (strings.HasSuffix(path, "/speedtest") || strings.HasSuffix(path, "/network-test") || strings.HasSuffix(path, "/connections")) {
+		isAction := strings.Count(path, "/") == 4
+		if !resource || (r.Method != http.MethodPost && r.Method != http.MethodDelete) || isAction && (strings.HasSuffix(path, "/speedtest") || strings.HasSuffix(path, "/network-test") || strings.HasSuffix(path, "/connections")) {
 			next.ServeHTTP(w, r)
 			return
 		}
 		lifecycle := strings.HasPrefix(r.URL.Path, "/api/mappings/") &&
-			(r.Method == http.MethodDelete || strings.HasSuffix(strings.TrimRight(r.URL.Path, "/"), "/action"))
+			(r.Method == http.MethodDelete || isAction && strings.HasSuffix(path, "/action"))
 		if lifecycle {
 			next.ServeHTTP(w, r)
 			return
 		}
-		s.mutationMu.Lock()
-		defer s.mutationMu.Unlock()
-		if s.svc != nil && !lifecycle {
-			s.svc.SynchronizeState(func() { next.ServeHTTP(w, r) })
+		// Do not hold configuration or lifecycle locks across socket I/O.
+		if r.Method == http.MethodPost && r.Body != nil {
+			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+			r.Body.Close()
+			if err != nil {
+				writeError(w, 400, "invalid request body")
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
+		s.lockedMutation(w, r, func(out http.ResponseWriter) { next.ServeHTTP(out, r) })
+	})
+}
+
+func (s *Server) lockedMutation(w http.ResponseWriter, r *http.Request, handle func(http.ResponseWriter)) {
+	out := &mutationResponse{header: w.Header()}
+	apply := func() {
+		if r.Context().Err() != nil {
+			writeError(out, 408, "request canceled")
 			return
 		}
-		next.ServeHTTP(w, r)
-	})
+		handle(out)
+	}
+	func() {
+		s.mutationMu.Lock()
+		defer s.mutationMu.Unlock()
+		if s.svc != nil {
+			s.svc.SynchronizeState(apply)
+		} else {
+			apply()
+		}
+	}()
+	if out.code != 0 {
+		w.WriteHeader(out.code)
+	}
+	_, _ = w.Write(out.Bytes())
 }
 
 func (s *Server) withAuth(next http.Handler) http.Handler {

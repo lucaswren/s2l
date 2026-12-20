@@ -29,7 +29,7 @@ watch(()=>props.active,active=>{if(active)load()});onMounted(load);const timer=s
 </script>
 <template>
 <el-card shadow="never" class="section-gap operations-panel"><template #header>{{ tr("故障事件与操作记录") }}</template>
-<el-alert v-if="error||view.warning" :title="error||view.warning" type="warning" :closable="false"/>
+<el-alert v-if="error||view.warning" :title="error||tr(view.warning)" type="warning" :closable="false"/>
 <el-button :loading="busy" @click="load">{{ tr("刷新事件") }}</el-button>
 <p v-if="!incidents.length" class="muted">{{ tr("暂无故障事件") }}</p>
 <article v-for="row in incidents" :key="row.key+row.started" class="operation-row"><strong>{{labels[row.state]||row.state}} · {{isResolved(row)?tr("已结束"):tr("处理中")}}</strong><p>{{row.scope==='node'?tr("节点关联"):row.scope==='server-suspected'?tr("公共故障关联"):tr("映射")}} · {{row.affected.join('、')}}</p><p v-if="row.summary">{{row.summary}}</p><p>{{time(row.started)}} → {{time(row.resolved)}}</p></article>

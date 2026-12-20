@@ -52,7 +52,7 @@ let nodesTimer;
 let disposed = false;
 
 const runningCount = computed(
-  () => mappings.value.filter((m) => m.status === "running").length,
+  () => mappings.value.filter((m) => m.status === "running" && status.value.singbox_pids[m.tun_name] > 0).length,
 );
 const errCount = computed(
   () => mappings.value.filter((m) => m.status === "error").length,
@@ -153,12 +153,17 @@ function formatUptime(sec) {
   return `${s}s`;
 }
 
+function durabilityWarning() {
+  ElMessage.warning({message: tr("配置已写入，但磁盘同步未确认。请检查存储，避免重复提交。"), duration: 0, showClose: true});
+}
 onMounted(() => {
+  window.addEventListener("s2l-durability-warning", durabilityWarning);
   refresh();
   statusTimer = setInterval(() => { if (!document.hidden) void statusRefresh.run(); }, 5000);
   nodesTimer = setInterval(() => { if (!document.hidden) void nodesRefresh.run(); }, 30000);
 });
 onUnmounted(() => {
+  window.removeEventListener("s2l-durability-warning", durabilityWarning);
   disposed = true;
   clearInterval(statusTimer);
   clearInterval(nodesTimer);
@@ -222,7 +227,7 @@ onUnmounted(() => {
         :closable="false"
         class="section-gap"
       />
-      <el-alert v-if="status.configuration_recovery" :title="status.configuration_recovery" type="warning" :closable="false" class="section-gap" />
+      <el-alert v-if="status.configuration_recovery" :title="tr(status.configuration_recovery)" type="warning" :closable="false" class="section-gap" />
       <section class="workspace">
         <el-tabs v-model="activeTab">
           <el-tab-pane :label='tr("线路管理")' name="lines">
@@ -230,7 +235,8 @@ onUnmounted(() => {
               :nodes="nodes"
               :mappings="filteredMappings"
               :all-mappings="mappings"
-              :health="status.upstream_health"
+               :runtime="status"
+              :stale="!!statusError"
               @changed="refresh"
               @toast="pushToast"
             />

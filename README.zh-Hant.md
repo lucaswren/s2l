@@ -18,6 +18,8 @@ S2L 在專用 Linux 主機上執行，由 Go 後端與內嵌 Vue / Element Plus 
 
 介面分為 **線路管理、運行監控、系統設定** 三個分頁。[運行監控](docs/zh-Hant/operations.md#運行監控) 顯示 PPP 上下行速率、新增與累計錯誤、採樣時效及最近事件。
 
+升級會重啟映射，請安排維護時段並先閱讀[備份與還原](docs/zh-Hant/operations.md#備份與還原)。
+
 ## 部署方案
 
 | 場景 | 選擇 | 行為 |

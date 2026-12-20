@@ -32,6 +32,11 @@ type importResult struct {
 }
 
 func (s *Server) handleImportNodes(w http.ResponseWriter, r *http.Request) {
+	// Preserve access to legacy IDs that collide with the POST import route.
+	if r.Method == http.MethodGet || r.Method == http.MethodDelete {
+		s.handleNodeByID(w, r)
+		return
+	}
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
@@ -53,7 +58,26 @@ func importNodes(st *store.Store, req importNodesReq) importResult {
 	}
 	res := importResult{Skipped: len(parseErrs), Errors: append([]string{}, parseErrs...)}
 	out := make([]model.SocksNode, 0, len(nodes))
-	existing := st.ListNodes()
+	// Names and groups are editable metadata. Credentials distinguish exits
+	// sharing the same endpoint; keep these keys only for this request.
+	type identity struct {
+		addr, user, password, wanInterface string
+		wan                                bool
+	}
+	key := func(n model.SocksNode) identity {
+		return identity{n.Addr, n.Username, n.Password, n.WANInterface, n.IsWAN()}
+	}
+	index := make(map[identity]map[string]struct{})
+	add := func(n model.SocksNode) {
+		k := key(n)
+		if index[k] == nil {
+			index[k] = make(map[string]struct{})
+		}
+		index[k][n.ID] = struct{}{}
+	}
+	for _, n := range st.ListNodes() {
+		add(n)
+	}
 	for i, n := range nodes {
 		n.Name = strings.TrimSpace(n.Name)
 		n.Addr = strings.TrimSpace(n.Addr)
@@ -75,23 +99,21 @@ func importNodes(st *store.Store, req importNodesReq) importResult {
 		}
 		isNew := n.ID == ""
 		if isNew {
-			matches := 0
-			for _, e := range existing {
-				// Shared proxy endpoints commonly use credentials to select the
-				// exit. An address or display name alone is not a node identity.
-				if e.Addr == n.Addr && e.Username == n.Username && e.Password == n.Password && e.IsWAN() == n.IsWAN() && e.WANInterface == n.WANInterface {
-					matches++
-					n.ID = e.ID
-					isNew = false
-					if textImport {
-						n.Group = e.Group
-						if n.Name == n.Addr {
-							n.Name = e.Name
-						}
+			matches := index[key(n)]
+			if len(matches) == 1 {
+				for id := range matches {
+					n.ID = id
+				}
+				isNew = false
+				if textImport {
+					e, _ := st.GetNode(n.ID)
+					n.Group = e.Group
+					if n.Name == n.Addr {
+						n.Name = e.Name
 					}
 				}
 			}
-			if matches > 1 {
+			if len(matches) > 1 {
 				res.Skipped++
 				res.Errors = append(res.Errors, fmt.Sprintf("row %d: multiple identical nodes; specify a node id", i+1))
 				continue
@@ -103,22 +125,24 @@ func importNodes(st *store.Store, req importNodesReq) importResult {
 		if n.ID == "" {
 			n.ID = newID("node_")
 		}
+		if isNew && n.ID == "import" {
+			res.Skipped++
+			res.Errors = append(res.Errors, fmt.Sprintf("row %d: reserved id", i+1))
+			continue
+		}
+		previous, hadPrevious := st.GetNode(n.ID)
 		if err := st.UpsertNode(n); err != nil {
 			res.Skipped++
 			res.Errors = append(res.Errors, fmt.Sprintf("row %d: %v", i+1, err))
 			continue
 		}
-		// 更新内存镜像，供同批次去重
+		if hadPrevious {
+			delete(index[key(previous)], previous.ID)
+		}
+		add(n)
 		if isNew {
-			existing = append(existing, n)
 			res.Created++
 		} else {
-			for j := range existing {
-				if existing[j].ID == n.ID {
-					existing[j] = n
-					break
-				}
-			}
 			res.Updated++
 		}
 		out = append(out, n)
@@ -128,6 +152,11 @@ func importNodes(st *store.Store, req importNodesReq) importResult {
 }
 
 func (s *Server) handleImportMappings(w http.ResponseWriter, r *http.Request) {
+	// Preserve access to legacy IDs that collide with the POST import route.
+	if r.Method == http.MethodGet || r.Method == http.MethodDelete {
+		s.handleMappingByID(w, r)
+		return
+	}
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
@@ -213,6 +242,11 @@ func importMappings(st *store.Store, req importMappingsReq) importResult {
 		}
 		node, _ := st.GetNode(m.NodeID)
 		m = m.ManagedLineSettings(node)
+		if isNew && m.ID == "import" {
+			res.Skipped++
+			res.Errors = append(res.Errors, fmt.Sprintf("row %d: reserved id", i+1))
+			continue
+		}
 		if err := st.UpsertMapping(m); err != nil {
 			res.Skipped++
 			res.Errors = append(res.Errors, fmt.Sprintf("row %d: %v", i+1, err))
@@ -229,15 +263,26 @@ func importMappings(st *store.Store, req importMappingsReq) importResult {
 	return res
 }
 
+// A directory sync error after rename must not cause the client to repeat a committed write.
+func committedResult(w http.ResponseWriter, err error) error {
+	if !store.WasCommitted(err) {
+		return err
+	}
+	w.Header().Set("X-S2L-Durability", "unconfirmed")
+	log.Printf("configuration committed with a durability warning: %v", err)
+	return nil
+}
+
 func (s *Server) commitImport(w http.ResponseWriter, apply func(*store.Store) importResult) {
 	var result importResult
 	err := s.store.ApplyImport(func(st *store.Store) { result = apply(st) })
-	if err != nil {
-		if !store.WasCommitted(err) {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		log.Printf("import committed with a durability warning: %v", err)
+	if err == store.ErrChanged {
+		writeError(w, 409, "配置已被其他页面修改，请重新打开编辑后再保存")
+		return
+	}
+	if err = committedResult(w, err); err != nil {
+		writeError(w, 500, err.Error())
+		return
 	}
 	writeJSON(w, http.StatusOK, result)
 }

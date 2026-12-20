@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/lucaswren/s2l/internal/model"
@@ -46,14 +47,22 @@ func (s *Server) handleNodeByID(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodGet:
-		n, ok := s.store.GetNode(id)
+		n, revision, ok := s.store.NodeForEdit(id)
 		if !ok {
 			writeError(w, http.StatusNotFound, "node not found")
 			return
 		}
-		writeResource(w, n)
+		w.Header().Set("ETag", strconv.Quote(revision))
+		if r.URL.Query().Get("confirm-delete") == "1" {
+			writeJSON(w, 200, redactNode(n))
+		} else {
+			writeJSON(w, 200, n)
+		}
 	case http.MethodDelete:
-		if err := s.store.DeleteNode(id); err != nil {
+		if _, revision, ok := s.store.NodeForEdit(id); ok && !matchesNodeRevision(w, r, revision) {
+			return
+		}
+		if err := committedResult(w, s.store.DeleteNode(id)); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -61,6 +70,14 @@ func (s *Server) handleNodeByID(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
+}
+
+func matchesNodeRevision(w http.ResponseWriter, r *http.Request, revision string) bool {
+	if expected := r.Header.Get("If-Match"); expected != "" && expected != strconv.Quote(revision) {
+		writeError(w, 409, "配置已被其他页面修改，请重新打开编辑后再保存")
+		return false
+	}
+	return true
 }
 
 func (s *Server) createOrUpdateNode(w http.ResponseWriter, r *http.Request) {
@@ -88,22 +105,33 @@ func (s *Server) createOrUpdateNode(w http.ResponseWriter, r *http.Request) {
 	if n.ID == "" {
 		n.ID = newID("node_")
 	}
-	old, exists := s.store.GetNode(n.ID)
+	old, revision, exists := s.store.NodeForEdit(n.ID)
+	if !exists && n.ID == "import" {
+		writeError(w, 400, "reserved id")
+		return
+	}
 	if !exists && r.Header.Get("If-Match") != "" {
 		writeError(w, 409, "配置已删除，请重新加载列表")
 		return
 	}
-	if exists && !revisionMatches(w, r, old) {
+	if exists && !matchesNodeRevision(w, r, revision) {
 		return
 	}
 	if !validGroup(n.Group) {
 		writeError(w, 400, "分组名称无效")
 		return
 	}
+	if exists && r.URL.Query().Get("preview") == "1" {
+		w.Header().Set("ETag", strconv.Quote(revision))
+	}
 	if s.previewChange(w, r, old, n, n.ID) {
 		return
 	}
-	if err := s.store.UpsertNode(n); err != nil {
+	if err := committedResult(w, s.store.UpsertNodeIf(n, revision)); err != nil {
+		if errors.Is(err, store.ErrChanged) {
+			writeError(w, 409, "配置已被其他页面修改，请重新打开编辑后再保存")
+			return
+		}
 		if errors.Is(err, store.ErrNodeInUse) {
 			writeError(w, http.StatusConflict, err.Error())
 			return

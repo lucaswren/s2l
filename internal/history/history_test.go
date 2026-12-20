@@ -139,3 +139,51 @@ func TestStoppedMappingStillExpiresHistory(t *testing.T) {
 		t.Fatal("stopped mapping retained expired on-disk buckets")
 	}
 }
+
+func TestTrafficUsesCollectionClock(t *testing.T) {
+	now := time.Now().Truncate(5 * time.Minute)
+	h := New("")
+	status := model.SystemStatus{Mappings: []model.TunnelMapping{{ID: "m", Status: "running", TunName: "tun"}}, SingboxPIDs: map[string]int{"tun": 9}, UpstreamHealth: map[string]model.UpstreamHealth{"m": {}}}
+	for i, sample := range []struct {
+		at, pid int
+		bytes   uint64
+	}{
+		{0, 9, 0}, {0, 9, 0}, {-1, 9, 99999}, {10, 9, 1000}, {11, 10, 50000}, {12, 10, 0}, {13, 10, 50}, {14, 10, 0}, {15, 10, 60000},
+	} {
+		status.CollectedAt = now.Add(time.Duration(sample.at) * time.Second)
+		status.SingboxPIDs["tun"] = sample.pid
+		status.TunTraffic = []model.TunTraffic{{TunName: "tun", RxBytes: sample.bytes, TxBytes: sample.bytes * 2}}
+		if i == 7 {
+			status.TunTraffic = nil
+		}
+		h.Record(status, now.Add(time.Duration(i)*5*time.Second))
+	}
+	rows, _ := h.Snapshot("m")
+	if len(rows) != 1 || rows[0].RxPeakBPS != 100 || rows[0].TxPeakBPS != 200 {
+		t.Fatal(rows)
+	}
+}
+
+func TestOutOfOrderSnapshotsDoNotRollBackCounters(t *testing.T) {
+	now := time.Now().Truncate(5 * time.Minute)
+	h := New("")
+	for i, offset := range []int{0, 10, 5, 10, 15} {
+		at := now.Add(time.Duration(offset) * time.Second)
+		s := sample(at)
+		s.CollectedAt = at
+		if i == 1 || i == 4 {
+			s.SingboxPIDs["tun101"] = 20
+			up := s.UpstreamHealth["m"]
+			up.RepairSuccesses = 1
+			up.Process.Exits = 1
+			s.UpstreamHealth["m"] = up
+			s.Sessions = []model.PPPSession{{MappingID: "m", Interface: "ppp0"}}
+		}
+		h.Record(s, now.Add(time.Duration(i)*5*time.Second))
+	}
+	h.Record(model.SystemStatus{CollectedAt: now}, now.Add(time.Minute))
+	rows, _ := h.Snapshot("m")
+	if len(rows) != 1 || rows[0].Restarts != 1 || rows[0].Repairs != 1 || rows[0].SessionChanges != 1 {
+		t.Fatal(rows)
+	}
+}

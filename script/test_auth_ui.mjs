@@ -57,10 +57,28 @@ try {
       }
       // Clearing browser storage must recover the server-side language.
       await evaluate(`localStorage.removeItem('s2l-language')`);
+      const saveFixture = name => evaluate(`fetch('/api/nodes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:'delete-fixture',name:${JSON.stringify(name)},addr:'127.0.0.1:1080',password:'fixture-only'})}).then(r=>r.status)`);
+      if(language==='zh-CN' && await saveFixture('First')!==200)throw Error('failed to seed deletion fixture');
       // Reload retains a valid server-side session, including language selection.
       await send('Page.reload');await wait(`!!document.querySelector('.workspace')`);
       if(!await evaluate(`document.documentElement.lang===${JSON.stringify(htmlLanguage(language))}`))throw Error('language persistence failed');
       if(await evaluate(`document.querySelectorAll('.hero .el-button').length!==2 || !document.querySelector('.toolbar-buttons').lastElementChild.classList.contains('header-signout')`))throw Error('header sign-out missing or misplaced');
+      if(language==='zh-CN'){
+        const remove = `[...document.querySelectorAll('.actions .el-button--danger')].find(b=>b.getClientRects().length&&b.innerText==='删除')`;
+        const confirm = `[...document.querySelectorAll('.el-message-box button')].find(b=>b.getClientRects().length&&b.innerText==='删除')`;
+        await wait(`!!(${remove})`);
+        await evaluate(`(${remove}).click()`);
+        await wait(`document.querySelector('.el-message-box')?.innerText.includes('First')`);
+        if(await saveFixture('Changed')!==200)throw Error('failed concurrent edit');
+        await evaluate(`(${confirm}).click()`);
+        await wait(`document.querySelector('.el-message--error')?.innerText.includes('其他页面')`);
+        await wait(`!document.querySelector('.el-message-box')`);
+        await evaluate(`(${remove}).click()`);
+        await wait(`document.querySelector('.el-message-box')?.innerText.includes('Changed')`);
+        await evaluate(`(${confirm}).click()`);
+        await wait(`!(${remove})`);
+        if(await evaluate(`fetch('/api/nodes/delete-fixture').then(r=>r.status)`)!==404)throw Error('confirmed deletion failed');
+      }
       await evaluate(`document.querySelector('#tab-settings').click()`);
       await wait(`!!document.querySelector('.system-settings')`);
       await evaluate(`document.querySelector('.system-settings details').open=true`);

@@ -46,9 +46,11 @@ type Settings struct {
 	MaintenanceUntil time.Time `json:"maintenance_until"`
 }
 type disk struct {
-	Events    []Event    `json:"events"`
-	Incidents []Incident `json:"incidents"`
-	Settings  Settings   `json:"settings"`
+	AuditTracked bool       `json:"audit_tracked,omitempty"`
+	Checkpoint   string     `json:"checkpoint,omitempty"`
+	Events       []Event    `json:"events"`
+	Incidents    []Incident `json:"incidents"`
+	Settings     Settings   `json:"settings"`
 }
 type View struct {
 	Revision         string     `json:"revision"`
@@ -60,7 +62,17 @@ type View struct {
 	Warning          string     `json:"warning,omitempty"`
 	Delivery         string     `json:"delivery"`
 }
+
+// 500 incidents can each reference 252 IDs of up to 128 bytes.
+const maxOperationsBytes = 32 << 20
+
 type Store struct {
+	auditDirty       bool
+	hasAudit         bool
+	auditRequired    bool
+	auditLast        int64
+	checkpoint       string
+	preserveFile     bool
 	generation       uint64
 	sendCancel       context.CancelFunc
 	retryBatch       []Event
@@ -84,19 +96,29 @@ func New(path string) *Store {
 	f, err := os.Open(path)
 	var b []byte
 	if err == nil {
-		b, err = io.ReadAll(io.LimitReader(f, 4<<20+1))
+		b, err = io.ReadAll(io.LimitReader(f, maxOperationsBytes+1))
 		f.Close()
 	}
 	if err == nil {
-		if len(b) > 4<<20 || json.Unmarshal(b, &s.data) != nil {
+		if len(b) > maxOperationsBytes {
+			s.preserveFile = true
+			s.warning = "运行事件文件超限，已暂停写入以保留原文件"
+		} else if !decodeDisk(b, &s.data) {
+			s.preserveFile = true
 			s.data = disk{}
-			s.warning = "运行事件文件无效，已重新采集"
+			s.warning = "运行事件文件损坏，已暂停写入。请保留原文件，修复后重启服务。"
 		}
 	} else if !os.IsNotExist(err) {
+		s.preserveFile = true
 		s.warning = "运行事件读取失败"
 	}
-	if len(s.data.Events) > 1000 {
-		s.data.Events = s.data.Events[len(s.data.Events)-1000:]
+	if !s.preserveFile {
+		if err := s.loadAudit(b); err != nil {
+			s.preserveFile = true
+			s.warning = "审计文件读取失败，已暂停写入。请检查文件后重启服务。"
+		} else if len(b) >= largeCheckpoint {
+			s.checkpoint = s.data.Checkpoint
+		}
 	}
 	s.trimIncidents()
 	for _, e := range s.data.Events {
@@ -109,13 +131,18 @@ func New(path string) *Store {
 	return s
 }
 func (s *Store) add(now time.Time, kind, resource, detail string) {
+	s.dirty = true
+	s.appendEvent(now, kind, resource, detail)
+}
+
+func (s *Store) appendEvent(now time.Time, kind, resource, detail string) {
 	s.next++
 	e := Event{s.next, now, kind, resource, detail}
 	s.data.Events = append(s.data.Events, e)
-	if len(s.data.Events) > 1000 {
-		s.data.Events = s.data.Events[len(s.data.Events)-1000:]
+	if len(s.data.Events) > eventLimit {
+		s.data.Events = s.data.Events[len(s.data.Events)-eventLimit:]
 	}
-	s.dirty = true
+	s.auditDirty = true
 	if kind == "incident-open" || kind == "incident-recovered" {
 		if s.data.Settings.Enabled && now.After(s.data.Settings.MaintenanceUntil) {
 			s.pending = append(s.pending, e)
@@ -130,7 +157,7 @@ func (s *Store) add(now time.Time, kind, resource, detail string) {
 func (s *Store) Audit(kind, resource, detail string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.add(time.Now(), kind, resource, detail)
+	s.appendEvent(time.Now(), kind, resource, detail)
 }
 func (s *Store) Observe(status model.SystemStatus, now time.Time) {
 	s.mu.Lock()
@@ -295,6 +322,12 @@ func (s *Store) Observe(status model.SystemStatus, now time.Time) {
 				continue
 			}
 		}
+		// A backward system-clock correction must not create a negative
+		// duration in a file that will be validated on restart.
+		updated := now
+		if updated.Before(v.Updated) {
+			updated = v.Updated
+		}
 		if d, ok := desired[v.Key]; ok {
 			if d.Summary != "" && d.Summary != v.Summary {
 				v.Summary = d.Summary
@@ -305,11 +338,11 @@ func (s *Store) Observe(status model.SystemStatus, now time.Time) {
 				v.Affected = d.Affected
 				s.dirty = true
 			}
-			v.Updated = now
+			v.Updated = updated
 			delete(desired, v.Key)
 		} else {
-			v.Resolved = now
-			v.Updated = now
+			v.Resolved = updated
+			v.Updated = updated
 			kind, detail := "incident-recovered", "故障已恢复"
 			if !active {
 				kind, detail = "incident-ended", "映射已停止或删除"
@@ -370,6 +403,22 @@ func settingsRevision(c Settings) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
+func validateSettings(c Settings) error {
+	if c.Webhook != "" {
+		u, e := url.Parse(c.Webhook)
+		if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || len(c.Webhook) > 2048 {
+			return fmt.Errorf("通知地址必须为 HTTPS URL，不能带账号或片段")
+		}
+	}
+	if len(c.Token) > 1024 || strings.ContainsAny(c.Token, "\r\n") {
+		return fmt.Errorf("通知参数超出限制")
+	}
+	if c.Enabled && c.Webhook == "" {
+		return fmt.Errorf("请先配置通知地址")
+	}
+	return nil
+}
+
 func (s *Store) Configure(c Settings) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -383,17 +432,11 @@ func (s *Store) Configure(c Settings) error {
 	if c.Token == "" && c.Webhook == s.data.Settings.Webhook {
 		c.Token = s.data.Settings.Token
 	}
-	if c.Webhook != "" {
-		u, e := url.Parse(c.Webhook)
-		if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || len(c.Webhook) > 2048 {
-			return fmt.Errorf("通知地址必须为 HTTPS URL，不能带账号或片段")
-		}
+	if err := validateSettings(c); err != nil {
+		return err
 	}
-	if len(c.Token) > 1024 || strings.ContainsAny(c.Token, "\r\n") || c.MaintenanceUntil.After(time.Now().Add(7*24*time.Hour)) {
+	if c.MaintenanceUntil.After(time.Now().Add(7 * 24 * time.Hour)) {
 		return fmt.Errorf("通知参数超出限制")
-	}
-	if c.Enabled && c.Webhook == "" {
-		return fmt.Errorf("请先配置通知地址")
 	}
 	old := s.data.Settings
 	s.data.Settings = c
@@ -417,12 +460,15 @@ func (s *Store) Configure(c Settings) error {
 func (s *Store) Flush() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.dirty {
+	if !s.dirty && !s.auditDirty {
 		return nil
 	}
 	return s.flushLocked()
 }
 func (s *Store) flushLocked() (err error) {
+	if s.preserveFile {
+		return errors.New(s.loadNotice)
+	}
 	defer func() {
 		if err != nil {
 			s.warning = "运行事件保存失败"
@@ -430,14 +476,93 @@ func (s *Store) flushLocked() (err error) {
 			s.warning = ""
 		}
 	}()
-	b, e := json.Marshal(s.data)
+	if !validEvents(s.data.Events) {
+		return errAudit
+	}
+	if s.auditDirty && !s.dirty && s.checkpoint != "" {
+		// A bounded event snapshot replaces only the previous audit snapshot.
+		// Settings and incidents always commit via the primary file.
+		b, e := encodeAudit(s.checkpoint, s.data.Events)
+		if e != nil {
+			return e
+		}
+		if len(b) <= maxAuditBytes {
+			if e = writeAtomic(s.path+".audit", b); e != nil {
+				return e
+			}
+			s.hasAudit = true
+			s.auditLast = s.data.Events[len(s.data.Events)-1].ID
+			if e = s.writeMarks(auditMarks{s.checkpoint: s.auditLast}); e != nil {
+				return e
+			}
+			s.auditRequired = true
+			s.auditDirty = false
+			return nil
+		}
+	}
+	if !validIncidents(s.data.Incidents) {
+		return errors.New("invalid incident history")
+	}
+	next := s.data
+	id, e := newCheckpoint()
 	if e != nil {
 		return e
 	}
-	if e = os.MkdirAll(filepath.Dir(s.path), 0700); e != nil {
+	next.Checkpoint = id
+	b, e := json.Marshal(next)
+	if e != nil {
 		return e
 	}
-	f, e := os.CreateTemp(filepath.Dir(s.path), ".operations-*")
+	if large := len(b) >= largeCheckpoint; large != next.AuditTracked {
+		next.AuditTracked = large
+		b, e = json.Marshal(next)
+		if e != nil {
+			return e
+		}
+	}
+	if len(b) > maxOperationsBytes {
+		return errors.New("运行事件文件超限")
+	}
+	if next.AuditTracked {
+		marks := auditMarks{id: 0}
+		if s.data.Checkpoint != "" && (s.data.AuditTracked || s.auditLast > 0) {
+			marks[s.data.Checkpoint] = s.auditLast
+		}
+		if e = s.writeMarks(marks); e != nil {
+			return e
+		}
+	}
+	if e = writeAtomic(s.path, b); e != nil {
+		return e
+	}
+	if !next.AuditTracked && (s.data.AuditTracked || s.auditRequired) {
+		_ = os.Remove(s.path + ".audit.required")
+	}
+	s.data.Checkpoint = id
+	s.data.AuditTracked = next.AuditTracked
+	s.auditLast = 0
+	s.auditRequired = false
+	if s.hasAudit {
+		if err := os.Remove(s.path + ".audit"); err == nil || os.IsNotExist(err) {
+			s.hasAudit = false
+		}
+	}
+	s.checkpoint = ""
+	if len(b) >= largeCheckpoint {
+		s.checkpoint = id
+	}
+	s.auditDirty = false
+	s.dirty = false
+	s.lastFlush = time.Now()
+	return nil
+}
+
+func writeAtomic(path string, b []byte) error {
+	var e error
+	if e = os.MkdirAll(filepath.Dir(path), 0700); e != nil {
+		return e
+	}
+	f, e := os.CreateTemp(filepath.Dir(path), ".operations-*")
 	if e != nil {
 		return e
 	}
@@ -452,15 +577,9 @@ func (s *Store) flushLocked() (err error) {
 		e = ce
 	}
 	if e == nil {
-		e = os.Rename(f.Name(), s.path)
+		e = os.Rename(f.Name(), path)
 	}
-	if e != nil {
-		s.warning = "运行事件保存失败"
-		return e
-	}
-	s.dirty = false
-	s.lastFlush = time.Now()
-	return nil
+	return e
 }
 
 // Deliver runs outside Store locks, with a short timeout and no redirect or

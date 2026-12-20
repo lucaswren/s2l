@@ -10,7 +10,7 @@ import (
 func (s *MappingService) CachedStatus() model.SystemStatus {
 	s.snapshotMu.Lock()
 	defer s.snapshotMu.Unlock()
-	if s.snapshotAt.IsZero() || time.Since(s.snapshotAt) >= 5*time.Second {
+	if s.snapshotDirty.Swap(false) || s.snapshotAt.IsZero() || time.Since(s.snapshotAt) >= 5*time.Second {
 		s.snapshot = s.Status()
 		s.snapshotAt = time.Now()
 	}

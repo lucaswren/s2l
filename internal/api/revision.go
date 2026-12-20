@@ -22,9 +22,9 @@ func resourceRevision(v any) string {
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
 }
-func writeResource(w http.ResponseWriter, v any) {
+func writeResource(w http.ResponseWriter, v, response any) {
 	w.Header().Set("ETag", `"`+resourceRevision(v)+`"`)
-	writeJSON(w, 200, v)
+	writeJSON(w, 200, response)
 }
 func revisionMatches(w http.ResponseWriter, r *http.Request, current any) bool {
 	expected := r.Header.Get("If-Match")
@@ -62,9 +62,11 @@ func (s *Server) previewChange(w http.ResponseWriter, r *http.Request, old, next
 	sort.Strings(fields)
 	ids := []string{}
 	blocked := []map[string]string{}
+	egressChanged := false
 	connectionChanged := false
 	if node, ok := next.(model.SocksNode); ok {
 		if previous, ok := old.(model.SocksNode); ok {
+			egressChanged = previous.IsWAN() != node.IsWAN()
 			connectionChanged = previous.Addr != node.Addr || previous.Username != node.Username || previous.Password != node.Password || previous.IsWAN() != node.IsWAN() || previous.WANInterface != node.WANInterface
 		}
 	}
@@ -83,6 +85,9 @@ func (s *Server) previewChange(w http.ResponseWriter, r *http.Request, old, next
 	message := "保存前已校验；运行中的映射需先停止。失败写入保留原配置，历史版本可在备份中恢复。"
 	if _, ok := next.(model.SocksNode); ok {
 		message = "保存不会重启映射。名称和分组可在线修改；连接参数需在关联映射停止后修改。"
+	}
+	if egressChanged && len(ids) > 0 {
+		message = "切换出口将重设关联映射的线路参数。切换到 SOCKS5 会禁止 UDP、改用自动 DNS 并清除自定义 DNS 地址。"
 	}
 	writeJSON(w, 200, map[string]any{"fields": fields, "affected": ids, "blocked": blocked, "message": message})
 	return true

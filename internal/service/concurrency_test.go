@@ -101,3 +101,46 @@ func TestMappingLockCancellationPreservesOwner(t *testing.T) {
 		t.Fatal("released lock remained registered")
 	}
 }
+
+func TestCanceledStartReleasesSlotAndMappingLock(t *testing.T) {
+	s := &MappingService{startSlots: make(chan struct{}, concurrentStarts)}
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := s.StartContext(ctx, "waiting"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	if len(s.startSlots) != 0 || len(s.operationLocks) != 0 {
+		t.Fatal("canceled start leaked resources")
+	}
+}
+
+func TestRuntimePreparationUnlocksOnlySharedLifecycle(t *testing.T) {
+	s := &MappingService{startSlots: make(chan struct{}, concurrentStarts)}
+	s.stateGate.RLock()
+	defer s.stateGate.RUnlock()
+	unlock := s.lockMapping("a")
+	defer unlock()
+	s.lifecycleMu.Lock()
+	injected := errors.New("prepare failed")
+	err := s.prepareRuntime(func() error {
+		if !s.lifecycleMu.TryLock() {
+			t.Fatal("unrelated lifecycle blocked")
+		}
+		s.lifecycleMu.Unlock()
+		if s.stateGate.TryLock() {
+			t.Fatal("configuration edit during prepare")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+		defer cancel()
+		if _, err := s.acquireMappingLock(ctx, "a"); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal("same mapping was not reserved")
+		}
+		return injected
+	})
+	if !errors.Is(err, injected) || s.lifecycleMu.TryLock() {
+		t.Fatal("rollback lost transaction lock")
+	}
+	s.lifecycleMu.Unlock()
+}

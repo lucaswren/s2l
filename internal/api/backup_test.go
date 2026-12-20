@@ -113,7 +113,7 @@ func TestInvalidBackupReferencesAndConflictsRejected(t *testing.T) {
 		{Nodes: []model.SocksNode{n, n}, Mappings: []model.TunnelMapping{}},
 		{Nodes: []model.SocksNode{n}, Mappings: []model.TunnelMapping{m, other}},
 	} {
-		if err := validateBackup(state); err == nil {
+		if _, err := store.PrepareRestore(state); err == nil {
 			t.Fatal("invalid backup accepted")
 		}
 	}
@@ -230,5 +230,75 @@ func TestRollbackDistinguishesActiveConflictAndPersistenceFailure(t *testing.T) 
 				t.Fatal("failed rollback changed memory")
 			}
 		})
+	}
+}
+
+func TestRestoreRequiresArchiveConfirmation(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	s, e := store.New(path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	item, e := s.CreateBackup()
+	if e != nil {
+		t.Fatal(e)
+	}
+	state := model.AppState{Nodes: []model.SocksNode{{ID: "n", Addr: "proxy.invalid:1080"}}, Mappings: []model.TunnelMapping{{ID: "m", NodeID: "n", TunName: "tun1", Subnet: "10.0.1.0/24", TableID: 1, L2TPUser: "u", L2TPPass: "fixture", Status: "stopped"}}}
+	raw, _ := json.MarshalIndent(state, "", "  ")
+	state.Nodes[0].Name = string(bytes.Repeat([]byte("n"), (4<<20)-len(raw)-10))
+	raw, _ = json.MarshalIndent(state, "", "  ")
+	if e = os.WriteFile(path, raw, 0600); e != nil {
+		t.Fatal(e)
+	}
+	s, e = store.New(path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	h := NewServer(s, nil, nil).Handler()
+	post := func(url string, b restoreRequest, code int) []byte {
+		t.Helper()
+		data, _ := json.Marshal(b)
+		r := httptest.NewRequest("POST", "/api/backups"+url, bytes.NewReader(data))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != code {
+			t.Fatalf("status %d want %d", w.Code, code)
+		}
+		return w.Body.Bytes()
+	}
+	post("", restoreRequest{}, 400)
+	req := restoreRequest{ID: item.ID}
+	preview := post("/preview", req, 200)
+	if !bytes.Contains(preview, []byte(`"archive_required":true`)) {
+		t.Fatal("preview failed to disclose missing undo")
+	}
+	if e = json.Unmarshal(preview, &req); e != nil {
+		t.Fatal(e)
+	}
+	post("/restore", req, 409)
+	if original, _ := os.ReadFile(path); !bytes.Equal(raw, original) {
+		t.Fatal("original replaced without consent")
+	}
+	req.AllowArchive = true
+	post("/restore", req, 200)
+	if len(s.ListNodes()) != 0 {
+		t.Fatal("restore failed")
+	}
+	for range 11 {
+		if _, e = s.CreateBackup(); e != nil {
+			t.Fatal(e)
+		}
+	}
+	paths, _ := filepath.Glob(filepath.Join(dir, "backups", "preserved-*.json"))
+	if len(paths) != 1 {
+		t.Fatal("missing archive")
+	}
+	if original, e := os.ReadFile(paths[0]); e != nil || !bytes.Equal(original, raw) {
+		t.Fatal("original not preserved")
+	}
+	if i, e := os.Stat(paths[0]); e != nil || i.Mode().Perm() != 0600 {
+		t.Fatal("unexpected archive permissions")
 	}
 }

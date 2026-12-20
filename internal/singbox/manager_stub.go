@@ -31,6 +31,8 @@ func (m *Manager) Start(node model.SocksNode, mapping model.TunnelMapping) error
 	return fmt.Errorf("sing-box process management is only supported on linux")
 }
 
+func (m *Manager) StopForRecovery(name string) error { return m.Stop(name) }
+
 func (m *Manager) Stop(tunName string) error {
 	_ = RemoveConfig(tunName)
 	m.mu.Lock()

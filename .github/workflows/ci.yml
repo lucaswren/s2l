@@ -30,6 +30,7 @@ jobs:
           if [[ -f /etc/apt/apt-mirrors.txt ]]; then
             printf '%s\tpriority:1\n%s\n' 'https://mirrors.mit.edu/ubuntu' 'https://archive.ubuntu.com/ubuntu' | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
           fi
+      - run: python3 script/check_private_files.py --all
       - run: python3 -m unittest discover -s script/tests
       - run: go test -race ./...
       - name: Validate runtime configurations with pinned sing-box

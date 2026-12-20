@@ -1,14 +1,14 @@
 <script setup>
 import { tr } from '../i18n/index.js';
 
-defineProps({ mapping: Object, actionId: String });
+defineProps({ mapping: Object, dormant: Boolean, actionId: String });
 defineEmits(["edit", "action", "remove"]);
 </script>
 <template>
   <div class="actions">
     <el-button :disabled="!!actionId" @click="$emit('edit', mapping)">{{ tr("编辑") }}</el-button
     ><el-button
-      v-if="mapping.status !== 'running'"
+      v-if="mapping.status !== 'running' || dormant"
       type="success"
       :loading="actionId === mapping.id + 'start'"
       :disabled="!!actionId"

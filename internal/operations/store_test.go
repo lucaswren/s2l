@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -293,5 +294,137 @@ func TestLatestFailureStageDoesNotBorrowEarlierAuthenticationReply(t *testing.T)
 	summary := s.View().Incidents[0].Summary
 	if !strings.Contains(summary, "节点连接失败或超时") || strings.Contains(summary, "auth=") {
 		t.Fatal(summary)
+	}
+}
+
+func TestLargeIncidentStoreRetainsSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.json")
+	s := New(path)
+	ids := make([]string, 252)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("map_%032d", i)
+	}
+	for i := range 500 {
+		s.data.Incidents = append(s.data.Incidents, Incident{Key: fmt.Sprint(i), Scope: "node", State: "upstream", Started: time.Unix(0, 0), Affected: ids, Updated: time.Unix(int64(i), 0)})
+	}
+	if err := s.Configure(Settings{Enabled: true, Webhook: "https://notify.example.invalid/", Token: "fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	after := New(path)
+	v := after.View()
+	if len(v.Incidents) != 500 || !v.Enabled || !v.Configured || after.data.Settings.Token != "fixture" || v.Warning != "" {
+		t.Fatal("history or settings lost after reload")
+	}
+}
+
+func TestOversizedOperationsFileIsPreserved(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.json")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, maxOperationsBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	s := New(path)
+	if s.View().Warning == "" || s.Configure(Settings{}) == nil {
+		t.Fatal("expected explicit warning and write protection")
+	}
+	if st, err := os.Stat(path); err != nil || st.Size() != maxOperationsBytes+1 {
+		t.Fatal("file replaced")
+	}
+}
+
+func TestInvalidOperationsCannotBeOverwritten(t *testing.T) {
+	for _, raw := range []string{"null", "{}", `{"settings":{"enabled":true,"webhook":"https://notify.invalid/"},"events":[`} {
+		path := filepath.Join(t.TempDir(), "events.json")
+		if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		s := New(path)
+		s.Audit("operation", "nodes", "test")
+		if s.View().Warning == "" || s.Flush() == nil || s.Configure(Settings{}) == nil {
+			t.Fatal("write protection missing")
+		}
+		if b, e := os.ReadFile(path); e != nil || string(b) != raw {
+			t.Fatal("original changed")
+		}
+	}
+}
+
+func TestAuditSnapshotReplaysAndCompacts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.json")
+	s := New(path)
+	ids := make([]string, 252)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("%0128d", i)
+	}
+	for range 40 {
+		s.data.Incidents = append(s.data.Incidents, Incident{Key: "node:n", Scope: "node", State: "upstream", Started: time.Unix(0, 0), Updated: time.Unix(1, 0), Affected: ids})
+	}
+	if e := s.Configure(Settings{Enabled: true, Webhook: "https://example.invalid/", Token: "fixture-token"}); e != nil {
+		t.Fatal(e)
+	}
+	old, e := os.Stat(path)
+	if e != nil || old.Size() < largeCheckpoint {
+		t.Fatal("small fixture")
+	}
+	for range 3 {
+		s.Audit("operation", "nodes", "test")
+		if e = s.Flush(); e != nil {
+			t.Fatal(e)
+		}
+	}
+	fresh, e := os.Stat(path)
+	if e != nil || !os.SameFile(old, fresh) {
+		t.Fatal("rewrote large primary")
+	}
+	audit, e := os.ReadFile(path + ".audit")
+	if e != nil || len(audit) > 4096 || strings.Contains(string(audit), "fixture-token") {
+		t.Fatal("audit snapshot", e)
+	}
+	s = New(path)
+	if v := s.View(); !v.Enabled || !v.Configured || len(v.Incidents) != 40 || len(v.Events) != 3 || v.Warning != "" {
+		t.Fatal("reopen lost data")
+	}
+	s.Audit("operation", "nodes", "test")
+	if e = s.Configure(Settings{Enabled: false}); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = os.Stat(path + ".audit"); !os.IsNotExist(e) {
+		t.Fatal("audit not compacted")
+	}
+	if e = os.WriteFile(path+".audit", audit, 0600); e != nil {
+		t.Fatal(e)
+	}
+	if v := New(path).View(); len(v.Events) != 4 || v.Enabled || v.Events[3].ID != 4 {
+		t.Fatal("stale snapshot replaced newer data")
+	}
+	if e = os.WriteFile(path+".audit", []byte("{"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	s = New(path)
+	s.Audit("operation", "nodes", "test")
+	if s.Flush() == nil || s.View().Warning == "" {
+		t.Fatal("bad audit overwritten")
+	}
+}
+
+func TestIncidentClockRollback(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ops.json")
+	s := New(path)
+	now := time.Now()
+	st := model.SystemStatus{Uptime: time.Hour, Mappings: []model.TunnelMapping{{ID: "m", NodeID: "n", Status: model.StatusRunning}}}
+	s.Observe(st, now)
+	if len(s.View().Incidents) != 1 {
+		t.Fatal("missing incident")
+	}
+	s.Observe(st, now.Add(-time.Hour))
+	s.Observe(model.SystemStatus{}, now.Add(-time.Hour))
+	if e := s.Flush(); e != nil {
+		t.Fatal(e)
+	}
+	v := New(path).View()
+	if v.Warning != "" || len(v.Incidents) != 1 || v.Incidents[0].Resolved.Before(now) {
+		t.Fatal("rollback created invalid history")
 	}
 }

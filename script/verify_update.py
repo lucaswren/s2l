@@ -2,6 +2,9 @@
 from installer_i18n import tr
 from http.cookiejar import CookieJar
 from http.client import HTTPSConnection, HTTPException
+import datetime
+import hashlib
+import re
 import json
 import ipaddress
 from pathlib import Path
@@ -16,6 +19,91 @@ from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHand
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, request, fp, code, msg, headers, new_url):
         return None
+
+
+class RecoveryPending(ValueError):
+    pass
+
+
+def valid_backup_time(value):
+    if value is None:
+        return True
+    if not isinstance(value, str) or not re.fullmatch(
+            r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:\d\d)', value, re.ASCII):
+        return False
+    try:
+        # Older Python releases only accept certain fractional precisions.
+        seconds = re.sub(r'[.,]\d+', '', value)
+        datetime.datetime.fromisoformat(seconds.replace('Z', '+00:00'))
+        return True
+    except ValueError:
+        return False
+
+
+def unique_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        key = key.lower()
+        if key in result:
+            raise ValueError("duplicate backup field")
+        result[key] = value
+    return result
+
+
+def invalid_constant(value):
+    raise ValueError("invalid JSON number")
+
+
+def check_missing_state(directory):
+    # A first installation may have no state. Existing snapshots require
+    # explicit recovery before stopping a managed installation for upgrade.
+    if (directory / 'state.json').exists():
+        return
+    backups = directory / 'backups'
+    invalid = tr("状态文件缺失，备份无法恢复。请保留原件并人工检查备份目录。")
+    if backups.is_symlink():
+        raise RecoveryPending(invalid)
+    if not backups.exists():
+        return
+    empty_hash = hashlib.sha256(b'{"nodes":[],"mappings":[]}').hexdigest()
+    damaged = False
+    try:
+        for path in backups.iterdir():
+            if re.fullmatch(r'preserved-[0-9]+\.json', path.name):
+                raise RecoveryPending(tr("状态文件缺失，发现独立原件，请人工核对后再升级。"))
+            if not re.fullmatch(r'backup-[0-9]+-[0-9]+\.json', path.name):
+                continue
+            if path.is_symlink() or not path.is_file():
+                damaged = True
+                continue
+            try:
+                with path.open('rb') as f:
+                    raw = f.read((8 << 20) + 1)
+                backup = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields,
+                                    parse_constant=invalid_constant) if len(raw) <= 8 << 20 else None
+            except (OSError, ValueError, RecursionError):
+                backup = None
+            if not isinstance(backup, dict):
+                damaged = True
+                continue
+            # Mirror the Go decoder for known fields. Only a verified empty
+            # snapshot can permit an unattended upgrade without state.json.
+            version = backup.get("version")
+            stamp = backup.get("created_at")
+            if type(version) is not int or version != 1 or not valid_backup_time(stamp):
+                damaged = True
+                continue
+            state = backup.get("state")
+            if isinstance(state, dict):
+                if state.get("nodes") == [] and state.get("mappings") == [] and backup.get("checksum") == empty_hash:
+                    continue
+                if isinstance(state.get("nodes"), list) and state["nodes"] and isinstance(state.get("mappings"), list):
+                    raise RecoveryPending(tr("状态文件缺失，请保留原件并检查备份，确认有效后再恢复。"))
+            damaged = True
+    except OSError as error:
+        raise RecoveryPending(invalid) from error
+    if damaged:
+        raise RecoveryPending(invalid)
 
 
 def preflight(path):
@@ -46,11 +134,12 @@ def preflight(path):
         address = ipaddress.ip_address(host)
         if not (address.is_loopback or address.is_unspecified):
             raise ValueError(tr("非本机监听部署须使用手动升级流程"))
+    check_missing_state(path.parent / "data")
     return config
 
 
 def locally_ready(status, expected_ids=None, auto_restore=True):
-    if not isinstance(status, dict) or status.get("startup_complete") is not True:
+    if not isinstance(status, dict) or status.get("recovery_pending") or status.get("startup_complete") is not True:
         return False
     health, mappings, pids = status.get("upstream_health"), status.get("mappings"), status.get("singbox_pids")
     if not isinstance(health, dict) or not isinstance(mappings, list) or not isinstance(pids, dict):
@@ -101,6 +190,10 @@ def check_https(config, certificate, attempts=30, delay=1):
     raise ValueError(tr('本机 HTTPS 验证失败: ') + last)
 
 
+# Older servers ignore the readiness header. Their full status includes all health samples, sessions and mapping metadata.
+MAX_STATUS_BYTES = 16 * 1024 * 1024
+
+
 def check_health(config, attempts=120, delay=1, expected_ids=None):
     listen = config.get("listen", "127.0.0.1:8080")
     host, port = listen.rsplit(":", 1)
@@ -112,11 +205,12 @@ def check_health(config, attempts=120, delay=1, expected_ids=None):
     if ":" in host:
         host = f"[{host}]"
     base_url = f"http://{host}:{int(port)}"
-    request = Request(base_url + "/api/status")
+    request = Request(base_url + "/api/status", headers={"X-S2L-Status": "readiness"})
     user, password = config.get("admin_user", ""), config.get("admin_pass", "")
     cookies = CookieJar()
     opener = build_opener(ProxyHandler({}), NoRedirect(), HTTPCookieProcessor(cookies))
     logged_in = not (user and password)
+    oversized = False
     try:
         for attempt in range(attempts):
             try:
@@ -131,7 +225,13 @@ def check_health(config, attempts=120, delay=1, expected_ids=None):
                         raise ValueError(tr("登录验证失败"))
                     logged_in = True
                 with opener.open(request, timeout=2) as response:
-                    status = json.loads(response.read(1024 * 1024))
+                    payload = response.read(MAX_STATUS_BYTES + 1)
+                if len(payload) > MAX_STATUS_BYTES:
+                    oversized = True
+                    break
+                status = json.loads(payload)
+                if isinstance(status, dict) and status.get("recovery_pending"):
+                    raise RecoveryPending(tr("状态文件缺失，请先检查备份并恢复配置"))
                 if locally_ready(status, expected_ids, config.get("auto_restore", True) is not False):
                     return
             except HTTPError as error:
@@ -139,6 +239,8 @@ def check_health(config, attempts=120, delay=1, expected_ids=None):
                     logged_in = not (user and password)
                     cookies.clear()
                 error.close()
+            except RecoveryPending:
+                raise
             except (OSError, ValueError):
                 pass
             if attempt + 1 < attempts:
@@ -155,6 +257,8 @@ def check_health(config, attempts=120, delay=1, expected_ids=None):
             except OSError:
                 pass
 
+    if oversized:
+        raise ValueError(tr("本机状态响应超过大小限制"))
     raise ValueError(tr("新服务的本机 API 验证失败；请检查服务日志"))
 
 
@@ -173,6 +277,9 @@ if __name__ == "__main__":
             check_https(config, sys.argv[3])
         elif sys.argv[1] != "preflight":
             raise ValueError(tr("未知验证模式"))
+    except RecoveryPending as error:
+        print(error, file=sys.stderr)
+        sys.exit(1)
     except (OSError, ValueError, TypeError, IndexError):
         # Never expose the config, URL credentials or authentication headers.
         print(tr("[ERROR] 安装路径/配置验证或本机 API 检查失败；自定义部署请使用手动升级流程。"), file=sys.stderr)

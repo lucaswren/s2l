@@ -329,7 +329,7 @@ chrome.on('error',error=>{chromeError=error});
   await wait(`window.__updateReads>=3 && document.querySelector('.software-update').textContent.includes('更新完成') && document.querySelector('.software-update').textContent.includes('v1.3.6')`);
   await evaluate(`window.fetch=window.__updateFetch`);
   // Backup cleanup must require confirmation and keep the newest listed file.
-  await evaluate(`window.__cleanupCalls=0;window.__backupFetch=window.fetch;window.fetch=(path,options)=>{if(path==='/api/backups'&&options?.method==='DELETE'){window.__cleanupCalls++;window.__cleanupIDs=JSON.parse(options.body).ids;return Promise.resolve(Response.json({deleted:window.__cleanupIDs.length}))}return window.__backupFetch(path,options)};document.querySelector('details[aria-label="备份与排障"]').open=true`);
+  await evaluate(`window.__cleanupCalls=0;window.__backupFetch=window.fetch;window.fetch=(path,options)=>{if(path==='/api/backups'&&options?.method==='DELETE'){window.__cleanupCalls++;window.__bulkCleanup=JSON.parse(options.body).bulk;window.__cleanupIDs=JSON.parse(options.body).ids;return Promise.resolve(Response.json({deleted:window.__cleanupIDs.length}))}return window.__backupFetch(path,options)};document.querySelector('details[aria-label="备份与排障"]').open=true`);
   await wait(`[...document.querySelectorAll('button')].some(e=>e.innerText==='清理旧备份'&&!e.disabled)`);
   if(width===1440){
    await wait(`!!document.querySelector('.fault-evidence .fault-report')`);
@@ -345,7 +345,28 @@ chrome.on('error',error=>{chromeError=error});
   await wait(`[...document.querySelectorAll('.el-message-box')].some(e=>e.getClientRects().length)`);
   await evaluate(`[...document.querySelectorAll('.el-message-box button')].find(e=>e.getClientRects().length&&e.innerText==='删除').click()`);
   await wait(`window.__cleanupCalls===1`);
-  if(await evaluate(`JSON.stringify(window.__cleanupIDs)!=='["backup-1-1.json"]'`))throw Error('backup cleanup included newest backup');
+  if(await evaluate(`!window.__bulkCleanup||JSON.stringify(window.__cleanupIDs)!=='["backup-1-1.json"]'`))throw Error('bulk cleanup did not protect newest and newest nonempty backups');
+  if(width===1440){
+   await wait(`!document.querySelector(".el-overlay.is-message-box")`);
+   await evaluate(`window.__archiveCalls=[];window.fetch=(path,options)=>{
+    if(path==='/api/backups/preview')return Promise.resolve(Response.json({changes:[],revision:'now',backup_revision:'old',can_restore:true,archive_required:true}));
+    if(path==='/api/backups/restore'){window.__archiveCalls.push(JSON.parse(options.body));return Promise.resolve(Response.json({message:'ok'}))}
+    return window.__backupFetch(path,options)
+   }`);
+   const backupButton=label=>`[...document.querySelectorAll('button')].find(e=>e.getClientRects().length&&!e.disabled&&e.innerText==='${label}')`;
+   await wait(backupButton('预览回滚'));
+   await evaluate(backupButton('预览回滚')+'.click()');
+   await wait(`document.body.innerText.includes('当前配置超出恢复容量')`);
+   for(const confirm of [false,true]){
+    await evaluate(backupButton('确认恢复此配置')+'.click()');
+    await wait(`[...document.querySelectorAll('.el-message-box')].some(e=>e.getClientRects().length&&e.innerText.includes('preserved-'))`);
+    await wait(`!!document.querySelector('.el-overlay.is-message-box:not([class*="enter-"]) [aria-label="恢复配置"] .el-message-box__btns')`);
+    await evaluate(`[...document.querySelectorAll('[aria-label="恢复配置"] .el-message-box__btns button')].find(e=>e.getClientRects().length&&e.innerText==='${confirm?'恢复':'取消'}').click()`);
+    await wait(`!document.querySelector(".el-overlay.is-message-box")`);
+    if(!confirm&&await evaluate('window.__archiveCalls.length'))throw Error('restore ran without archive consent');
+   }
+   await wait('window.__archiveCalls.length===1 && window.__archiveCalls[0].allow_archive===true');
+  }
   await evaluate(`window.fetch=window.__backupFetch`);
   // Switching languages must keep an open form and its unsaved values.
   await evaluate(`(()=>{const e=document.querySelector('.ppp-management textarea');e.value='10.0.101.0/24\\n10.0.102.0/24';e.dispatchEvent(new Event('input',{bubbles:true}))})()`);
@@ -394,16 +415,26 @@ chrome.on('error',error=>{chromeError=error});
   const wanFetch=window.fetch;
   window.fetch=async(path,options)=>{
    if(String(path)==='/api/mappings?preview=1')window.__wanPreview=JSON.parse(options.body);
+   if(String(path)==='/api/mappings' && options?.method==='POST'){
+    window.__confirmedPlan=new Headers(options.headers).get('If-Match');
+    return Response.json({id:'wan-saved'});
+   }
    const response=await wanFetch(path,options);
+   if(String(path)==='/api/mappings?preview=1'){
+    return Response.json(await response.json(),{headers:{ETag:'"plan-fixture"'}});
+   }
    if(String(path)==='/api/nodes' && (!options?.method || options.method==='GET')) {
-    const nodes=await response.json();return Response.json([{id:'wan-ui',name:'WAN UI',egress:'wan',wan_interface:'eth0',addr:''},...nodes]);
+    const nodes=await response.json();
+    // Exercise the interval when the form button exists but nodes are pending.
+    await new Promise(resolve=>setTimeout(resolve,800));
+    return Response.json([{id:'wan-ui',name:'WAN UI',egress:'wan',wan_interface:'eth0',addr:''},...nodes]);
    }
    return response;
   };
  `});
  await send('Page.navigate',{url:`http://127.0.0.1:${apiPort}/`});
- await wait(`!![...document.querySelectorAll('button')].find(b=>b.offsetParent && b.innerText==='新建映射')`);
- await evaluate(`[...document.querySelectorAll('button')].find(b=>b.offsetParent && b.innerText==='新建映射').click()`);
+ await wait(`document.body?.innerText.includes('WAN UI') && !![...document.querySelectorAll('button')].find(b=>b.offsetParent && !b.disabled && b.innerText==='新建映射')`);
+ await evaluate(`[...document.querySelectorAll('button')].find(b=>b.offsetParent && !b.disabled && b.innerText==='新建映射').click()`);
  await wait(`!!document.querySelector('.edit-dialog input[type=password]')`);
  await evaluate(`(()=>{const p=document.querySelector('.edit-dialog input[type=password]');p.value='wan-fixture-password';p.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('.mapping-advanced').open=true})()`);
  await wait(`document.querySelector('.edit-dialog').innerText.includes('本机 WAN 默认允许 TCP/UDP')`);
@@ -411,7 +442,8 @@ chrome.on('error',error=>{chromeError=error});
  await evaluate(`[...document.querySelectorAll('.edit-dialog button')].find(b=>b.innerText==='保存').click()`);
  await wait(`!!document.querySelector('.el-message-box')`);
  if(await evaluate(`window.__wanPreview?.node_id!=='wan-ui'||window.__wanPreview?.udp_policy!==''`))throw Error('new WAN mapping did not submit its default UDP policy');
- await evaluate(`document.querySelector('.el-message-box__btns button').click()`);
+ await evaluate(`document.querySelector('.el-message-box__btns button.el-button--primary').click()`);
+ await wait(`window.__confirmedPlan==='"plan-fixture"'`);
  console.log('WAN form: selected interface, default UDP policy and mobile layout passed');
  if(errors.length)throw Error(errors.join('\n'));
  console.log(JSON.stringify({results,consoleErrors:errors}));

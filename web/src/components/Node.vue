@@ -1,4 +1,5 @@
 <script setup>
+import { confirmDelete } from "../utils/confirm-delete.js";
 import { tr } from '../i18n/index.js';
 
 import { defineAsyncComponent, reactive, ref } from "vue";
@@ -82,7 +83,7 @@ async function save() {
     if (blockedMappings.value.length) return;
     const labels={get group() { return tr("分组"); },get name() { return tr("名称"); },get addr() { return tr("节点地址"); },get egress() { return tr("出口类型"); },get wan_interface() { return tr("WAN 网卡"); },get username() { return tr("代理账号"); },get password() { return tr("代理密码"); },get node_id() { return tr("出口节点"); },tun_name:'TUN',get table_id() { return tr("路由表"); },get subnet() { return tr("子网"); },get l2tp_user() { return tr("拨号账号"); },get l2tp_pass() { return tr("拨号密码"); },mtu:'MTU',mss:'MSS',get queue_length() { return tr("队列长度"); },get udp_policy() { return tr("UDP 策略"); },get dns_mode() { return tr("DNS 模式"); },get upload_kbps() { return tr("上传限速"); },get download_kbps() { return tr("下载限速"); }};
     await ElMessageBox.confirm(tr("变更：{0}。影响 {1} 条映射。{2}", preview.fields.map(f=>labels[f]||f).join('、')||tr("无"), preview.affected.length, tr(preview.message)),tr("保存配置"),{get confirmButtonText() { return tr("保存"); },get cancelButtonText() { return tr("返回编辑"); }});
-    await api.saveNode(body,editRevision.value);
+    await api.saveNode(body,preview._revision || editRevision.value);
     if (editingId.value) emit("forget-speed", editingId.value);
     emit("toast", {
       type: "ok",
@@ -123,16 +124,7 @@ async function doImport() {
 
 async function remove(id) {
   try {
-    await ElMessageBox.confirm(tr("删除该节点？关联映射需先删除。"), tr("删除节点"), {
-      type: "warning",
-      get confirmButtonText() { return tr("删除"); },
-      get cancelButtonText() { return tr("取消"); },
-    });
-  } catch {
-    return;
-  }
-  try {
-    await api.deleteNode(id);
+    if (!await confirmDelete("nodes", id)) return;
     emit("forget-speed", id);
     emit("toast", { type: "ok", get message() { return tr("已删除"); } });
     emit("changed");

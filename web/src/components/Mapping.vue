@@ -1,8 +1,11 @@
 <script setup>
+import { confirmDelete } from "../utils/confirm-delete.js";
 import { tr } from '../i18n/index.js';
 
 import { computed, onUnmounted, reactive, ref, watch } from "vue";
 import { ElMessageBox } from "element-plus";
+import MappingStatus from "./MappingStatus.vue";
+import { mappingState } from "../utils/mapping-state.js";
 import MappingActions from "./MappingActions.vue";
 import {mappingGroups,mappingGroupKey} from '../utils/mapping-groups';
 import { api } from "../api/client";
@@ -11,7 +14,8 @@ const props = defineProps({
   nodes: { type: Array, default: () => [] },
   mappings: { type: Array, default: () => [] },
   allMappings: { type: Array, default: () => [] },
-  health: {type:Object,default:() => ({})},
+  runtime: {type:Object,default:() => ({})},
+  stale: Boolean,
 });
 const emit = defineEmits(["changed", "toast"]);
 
@@ -24,10 +28,11 @@ const required = { required: true, get message() { return tr("请填写此项");
 const actionId = ref("");
 const filter = ref("all");const groupFilter=ref("*");
 const groups=computed(()=>mappingGroups(props.mappings));
+function stateOf(m) { return mappingState(m, props.runtime, props.stale); }
 const shownMappings = computed(() => props.mappings.filter(m => {
   if(groupFilter.value!=='*' && mappingGroupKey(m)!==groupFilter.value)return false;
   if (filter.value === 'all') return true;
-  if (filter.value === 'abnormal') return m.status === 'error' || (m.status === 'running' && props.health[m.id] && !['healthy','checking'].includes(props.health[m.id].state));
+  if (filter.value === 'abnormal') return !['stopped', 'healthy', 'checking', 'pending'].includes(stateOf(m));
   return m.status === filter.value;
 }));
 const batchBusy = ref(false);
@@ -39,7 +44,7 @@ const actionsBusy = computed(() => batchBusy.value || batchConfirming.value ? 'b
 onUnmounted(() => {unmounted = true; cancelBatch = true;});
 async function batch(act) {
   if (batchBusy.value || batchConfirming.value || actionId.value) return;
-  const targets = shownMappings.value.filter(m => act === 'start' ? m.status !== 'running' : m.status !== 'stopped');
+  const targets = shownMappings.value.filter(m => act === 'start' ? m.status !== 'running' || stateOf(m) === 'dormant' : m.status !== 'stopped');
   if (!targets.length) return;
   batchConfirming.value = true;
   try { await ElMessageBox.confirm(tr("将依次{0}当前筛选列表中的 {1} 条映射。可取消尚未执行的任务。", act === 'start' ? tr("启动") : tr("停止"), targets.length), tr("批量操作"), {get confirmButtonText() { return tr("执行"); },get cancelButtonText() { return tr("取消"); },type:'warning'}); }
@@ -186,7 +191,7 @@ async function save() {
     const preview=await api.previewMapping(body,editRevision.value);
     const labels={get dns_doh_url(){return tr("DoH 地址")},get dns_tcp_address(){return tr("TCP DNS 地址")},get observe_connections(){return tr("连接观测")},get group() { return tr("分组"); },get name() { return tr("名称"); },get addr() { return tr("节点地址"); },get username() { return tr("代理账号"); },get password() { return tr("代理密码"); },get node_id() { return tr("出口节点"); },tun_name:'TUN',get table_id() { return tr("路由表"); },get subnet() { return tr("子网"); },get l2tp_user() { return tr("拨号账号"); },get l2tp_pass() { return tr("拨号密码"); },mtu:'MTU',mss:'MSS',get queue_length() { return tr("队列长度"); },get udp_policy() { return tr("UDP 策略"); },get dns_mode() { return tr("DNS 模式"); },get upload_kbps() { return tr("上传限速"); },get download_kbps() { return tr("下载限速"); },get max_sessions() { return tr("PPP 会话上限"); }};
     await ElMessageBox.confirm(tr("变更：{0}。影响 {1} 条映射。{2}", preview.fields.map(f=>labels[f]||f).join('、')||tr("无"), preview.affected.length, preview.message),tr("保存配置"),{get confirmButtonText() { return tr("保存"); },get cancelButtonText() { return tr("返回编辑"); }});
-    await api.saveMapping(body,editRevision.value);
+    await api.saveMapping(body,preview._revision || editRevision.value);
     emit("toast", {
       type: "ok",
       message: editingId.value ? tr("映射已更新") : tr("映射已创建"),
@@ -244,16 +249,7 @@ async function action(id, act) {
 async function remove(id) {
   if (actionsBusy.value) return;
   try {
-    await ElMessageBox.confirm(tr("删除该映射及其拨号账号？"), tr("删除映射"), {
-      type: "warning",
-      get confirmButtonText() { return tr("删除"); },
-      get cancelButtonText() { return tr("取消"); },
-    });
-  } catch {
-    return;
-  }
-  try {
-    await api.deleteMapping(id);
+    if (!await confirmDelete("mappings", id)) return;
     emit("toast", { type: "ok", get message() { return tr("映射已删除"); } });
     emit("changed");
   } catch (e) {
@@ -321,22 +317,7 @@ const editingActive = computed(() => {
         :label='tr("L2TP 账号")'
         min-width="120" /><el-table-column :label='tr("状态")' min-width="220"
         ><template #default="{ row }"
-          ><el-tag
-            :type="
-              row.status === 'running'
-                ? 'success'
-                : row.status === 'error'
-                  ? 'danger'
-                  : 'info'
-            "
-            >{{
-              row.status === "running"
-                ? tr("运行中")
-                : row.status === "error"
-                  ? tr("操作失败")
-                  : tr("已停止")
-            }}</el-tag
-          >
+          ><MappingStatus :state="stateOf(row)" />
           <div v-if="row.error_msg" class="error-text">
             {{ row.error_msg }}
           </div></template
@@ -344,7 +325,7 @@ const editingActive = computed(() => {
       ><el-table-column :label='tr("操作")' min-width="280"
         ><template #default="{ row }"
           ><MappingActions
-            :mapping="row"
+            :mapping="row" :dormant="stateOf(row) === 'dormant'"
             :action-id="actionsBusy"
             @edit="openEdit"
             @action="action"
@@ -357,22 +338,7 @@ const editingActive = computed(() => {
         shadow="never"
         ><div class="item-title">
           <span>{{ m.tun_name }}</span
-          ><el-tag
-            :type="
-              m.status === 'running'
-                ? 'success'
-                : m.status === 'error'
-                  ? 'danger'
-                  : 'info'
-            "
-            >{{
-              m.status === "running"
-                ? tr("运行中")
-                : m.status === "error"
-                  ? tr("操作失败")
-                  : tr("已停止")
-            }}</el-tag
-          >
+          ><MappingStatus :state="stateOf(m)" />
         </div>
         <div class="item-details">
           <span>{{ tr("节点") }}</span><span>{{ nodeName(m.node_id) }}</span
@@ -386,7 +352,7 @@ const editingActive = computed(() => {
           type="error"
           :closable="false"
           class="section-gap" /><MappingActions
-          :mapping="m"
+          :mapping="m" :dormant="stateOf(m) === 'dormant'"
           :action-id="actionsBusy"
             @edit="openEdit"
           @action="action"

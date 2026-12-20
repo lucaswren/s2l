@@ -1,0 +1,3 @@
+#!/bin/sh
+# S2L local guard. Only staged blobs are inspected.
+exec python3 script/check_private_files.py

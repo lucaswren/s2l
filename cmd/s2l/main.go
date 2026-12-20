@@ -99,7 +99,7 @@ func main() {
 		go func() {
 			// 稍等 TUN/网络栈就绪
 			time.Sleep(500 * time.Millisecond)
-			svc.RestoreRunning()
+			svc.RestoreRunningContext(monitorCtx)
 			svc.SetStartupComplete()
 		}()
 	}

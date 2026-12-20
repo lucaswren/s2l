@@ -119,9 +119,16 @@ func TestRealL2TPFixedExitsAndRecovery(t *testing.T) {
 	// Inspect from inside the launched process, before it creates the TUN.
 	wrappedSB := filepath.Join(tools, "singbox-start-check")
 	if err := os.WriteFile(wrappedSB, []byte(`#!/bin/sh
-if [ "$S2L_TEST_CHAP_UNPUBLISHED" = 1 ] && grep -q user0 /etc/ppp/chap-secrets 2>/dev/null; then
+if [ "$S2L_TEST_CHAP_UNPUBLISHED" = 1 ]; then
+case "$*" in
+ *tun101*) account=user0 ;;
+ *tun102*) account=user1 ;;
+ *) exit 72 ;;
+esac
+if grep -q "$account" /etc/ppp/chap-secrets 2>/dev/null; then
  echo 'L2TP account published before the forwarding path' >&2
  exit 71
+fi
 fi
 exec "$S2L_TEST_REAL_SB" "$@"
 `), 0700); err != nil {
@@ -208,10 +215,25 @@ exec "$S2L_TEST_REAL_SB" "$@"
 		if err := st.UpsertMapping(m); err != nil {
 			t.Fatal(err)
 		}
-		if err := svc.Start(m.ID); err != nil {
+		if ipsec || wan {
+			if err := svc.Start(m.ID); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("S2L_TEST_CHAP_UNPUBLISHED", "0")
+		} else if err := st.UpdateMappingStatus(m.ID, model.StatusRunning, ""); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// The plain PPP fixture also verifies concurrent boot restoration. Each
+	// launch must only check its own account since its peer can finish first.
+	if !ipsec && !wan {
+		svc.RestoreRunning()
 		t.Setenv("S2L_TEST_CHAP_UNPUBLISHED", "0")
+		for _, m := range st.ListMappings() {
+			if !sb.IsRunning(m.TunName) || m.Status != model.StatusRunning || m.ErrorMsg != "" {
+				t.Fatalf("restore did not activate %s: %s", m.TunName, m.ErrorMsg)
+			}
+		}
 	}
 	assertNoDirectEgress := integrationDirectUplink(t, root, cert, caPath, start)
 	access := integrationIPsecAccess(t, root, transport, start, run)

@@ -19,7 +19,7 @@ func TestBackupsBoundedAndStatusChangesDoNotCreateBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 15; i++ {
-		if err = s.UpsertNode(model.SocksNode{ID: "n", Name: fmt.Sprint(i)}); err != nil {
+		if err = s.UpsertNode(model.SocksNode{ID: "n", Addr: "127.0.0.1:1080", Name: fmt.Sprint(i)}); err != nil {
 			t.Fatal(err)
 		}
 	}

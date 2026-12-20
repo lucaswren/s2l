@@ -1,11 +1,14 @@
 <script setup>
 import { tr, dateTime } from '../i18n/index.js';
 
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { ElMessageBox } from "element-plus";
 import { api } from "../api/client";
 const emit = defineEmits(["changed"]);
 const items = ref([]);
+const usable = computed(() => items.value.filter(row => !row.unavailable));
+const nonempty = computed(() => usable.value.filter(row => row.nodes > 0));
+const cleanupIds = computed(() => usable.value.slice(1).filter(row => row.id !== nonempty.value[0]?.id).slice(0,10).map(row => row.id));
 const busy = ref(false);
 const error = ref("");
 const preview = ref(null);
@@ -24,16 +27,17 @@ async function perform(fn) {
 async function inspect(id) {
   await perform(async () => { preview.value = null; selected.value = id; preview.value = await api.previewBackup(id); });
 }
-async function cleanup(ids) {
+async function cleanup(ids, bulk=false) {
  if(busy.value || !ids.length)return;
- try { await ElMessageBox.confirm(tr('删除所选 {0} 份备份？此操作无法撤销，当前配置保持不变。',ids.length),tr('清理备份'),{type:'warning',confirmButtonText:tr('删除'),cancelButtonText:tr('取消')}); } catch { return; }
- await perform(async()=>{ await api.deleteBackups(ids); if(ids.includes(selected.value)){preview.value=null;selected.value='';} await load(); message.value=tr('备份已清理'); });
+ const last = ids.length===1 && nonempty.value.length===1 && ids[0]===nonempty.value[0].id;
+ try { await ElMessageBox.confirm(last ? tr("这是最后一份可恢复的非空备份。确认永久删除？") : tr('删除所选 {0} 份备份？此操作无法撤销，当前配置保持不变。',ids.length),tr('清理备份'),{type:'warning',confirmButtonText:tr('删除'),cancelButtonText:tr('取消')}); } catch { return; }
+ await perform(async()=>{ await api.deleteBackups(ids,last,bulk); if(ids.includes(selected.value)){preview.value=null;selected.value='';} await load(); message.value=tr('备份已清理'); });
 }
 async function restore() {
   if (!preview.value || busy.value) return;
-  const body = {id:selected.value,revision:preview.value.revision,backup_revision:preview.value.backup_revision};
+  const body = {allow_archive:preview.value.archive_required === true,id:selected.value,revision:preview.value.revision,backup_revision:preview.value.backup_revision};
   try {
-    await ElMessageBox.confirm(tr("按预览替换全部节点和映射配置？回滚前会自动备份当前配置，恢复后所有映射保持停止。"), tr("恢复配置"), {type:"warning",get confirmButtonText() { return tr("恢复"); },get cancelButtonText() { return tr("取消"); }});
+    await ElMessageBox.confirm(body.allow_archive ? tr("当前配置无法通过管理页撤销恢复。系统会在 backups 目录单独保留原件，文件名以 preserved- 开头。确认替换配置并停止全部映射？") : tr("按预览替换全部节点和映射配置？回滚前会自动备份当前配置，恢复后所有映射保持停止。"), tr("恢复配置"), {type:"warning",get confirmButtonText() { return tr("恢复"); },get cancelButtonText() { return tr("取消"); }});
   } catch { return; }
   await perform(async () => {
     const result = await api.restoreBackup(body);
@@ -46,25 +50,26 @@ onMounted(() => perform(load));
 <template>
   <el-card shadow="never" class="settings-card">
     <template #header>{{ tr("配置备份与回滚") }}</template>
-    <p>{{ tr("节点与映射修改前自动备份，保留最近 10 份。恢复前需停止全部映射。") }}</p>
+    <p>{{ tr("节点与映射修改前自动备份，最多保留 10 份有效备份。恢复前需停止全部映射。") }}</p>
     <details class="muted"><summary>{{ tr("备份范围") }}</summary><p>{{ tr("包含节点、映射及其凭据；不含管理账号、端口、SSH、IPsec 和系统时间。备份仅存于服务器，不进入日志包。") }}</p></details>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <el-alert v-if="message" :title="tr(message)" type="success" :closable="false" />
     <div class="actions section-gap">
       <el-button :loading="busy" @click="perform(async () => { await api.createBackup(); await load(); message = tr(&quot;备份已创建&quot;); })">{{ tr("立即备份") }}</el-button>
       <el-button :disabled="busy" @click="perform(load)">{{ tr("刷新备份") }}</el-button>
-      <el-button type="danger" plain :disabled="busy || items.length<2" @click="cleanup(items.slice(1).map(row=>row.id))">{{tr('清理旧备份')}}</el-button>
+      <el-button type="danger" plain :disabled="busy || !cleanupIds.length" @click="cleanup(cleanupIds,true)">{{tr('清理旧备份')}}</el-button>
     </div>
-    <p class="muted">{{tr("清理旧备份会保留最新一份配置备份。")}}</p>
+    <p class="muted">{{tr("批量清理会保留最新备份和最近可恢复的非空备份。")}}</p>
     <el-table class="desktop-list" :data="items" :empty-text='tr("暂无备份")'>
-      <el-table-column :label='tr("时间")' min-width="180"><template #default="{row}">{{ dateTime(row.created_at) }}</template></el-table-column>
+      <el-table-column :label='tr("时间")' min-width="180"><template #default="{row}">{{ dateTime(row.created_at) }} {{row.unavailable ? tr("无法恢复，请保留原件") : ""}}</template></el-table-column>
       <el-table-column prop="nodes" :label='tr("节点")' />
       <el-table-column prop="mappings" :label='tr("映射")' />
-      <el-table-column :label='tr("操作")' min-width="210"><template #default="{row}"><div class="actions"><el-button :disabled="busy" @click="inspect(row.id)">{{ tr("预览回滚") }}</el-button><el-button type="danger" plain :disabled="busy" @click="cleanup([row.id])">{{tr('删除')}}</el-button></div></template></el-table-column>
+      <el-table-column :label='tr("操作")' min-width="210"><template #default="{row}"><div class="actions"><el-button :disabled="busy || row.unavailable" @click="inspect(row.id)">{{ tr("预览回滚") }}</el-button><el-button type="danger" plain :disabled="busy" @click="cleanup([row.id])">{{tr('删除')}}</el-button></div></template></el-table-column>
     </el-table>
-    <div class="mobile-list backup-mobile"><el-empty v-if="!items.length" :description='tr("暂无备份")' /><article v-for="row in items" :key="row.id" class="backup-item"><div><strong>{{ dateTime(row.created_at) }}</strong><p class="muted">{{ tr("节点") }} {{ row.nodes }} {{ tr("· 映射") }} {{ row.mappings }}</p></div><div class="actions"><el-button :disabled="busy" @click="inspect(row.id)">{{ tr("预览") }}</el-button><el-button type="danger" plain :disabled="busy" @click="cleanup([row.id])">{{tr("删除")}}</el-button></div></article></div>
+    <div class="mobile-list backup-mobile"><el-empty v-if="!items.length" :description='tr("暂无备份")' /><article v-for="row in items" :key="row.id" class="backup-item"><div><strong>{{ dateTime(row.created_at) }} {{row.unavailable ? tr("无法恢复，请保留原件") : ""}}</strong><p class="muted">{{ tr("节点") }} {{ row.nodes }} {{ tr("· 映射") }} {{ row.mappings }}</p></div><div class="actions"><el-button :disabled="busy || row.unavailable" @click="inspect(row.id)">{{ tr("预览") }}</el-button><el-button type="danger" plain :disabled="busy" @click="cleanup([row.id])">{{tr("删除")}}</el-button></div></article></div>
     <template v-if="preview">
       <h4>{{ tr("回滚差异") }}</h4>
+      <el-alert v-if="preview.archive_required" :title='tr("当前配置超出恢复容量，需确认保留原件后再恢复")' type="warning" :closable="false" />
       <el-alert v-if="!preview.can_restore" :title='tr("请先停止全部映射，再重新预览。")' type="warning" :closable="false" />
       <el-table class="desktop-list" :data="preview.changes" :empty-text='tr("配置没有差异（运行状态除外）")'>
         <el-table-column type="expand"><template #default="{row}">
