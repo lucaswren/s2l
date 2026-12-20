@@ -91,7 +91,7 @@ def main():
                    '-display', 'none', '-monitor', 'none', '-serial', 'stdio',
                    '-drive', 'file=' + str(disk) + ',if=virtio,format=qcow2',
                    '-drive', 'file=' + str(seed) + ',if=virtio,format=raw',
-                   '-nic', f'user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{port}-:22']
+                   '-nic', f'user,ipv6=off,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{port}-:22']
         vm = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
         ssh_base = ['ssh', '-i', str(key), '-p', str(port), '-o', 'StrictHostKeyChecking=no',
                     '-o', 'UserKnownHostsFile=/dev/null', '-o', 'ConnectTimeout=5', '-o', 'LogLevel=ERROR', 'fixture@127.0.0.1']
@@ -104,6 +104,10 @@ def main():
         try:
             boot = wait_for_guest(vm, guest, root / 'console.log')
             guest('cloud-init status --wait', timeout=180)
+            # The QEMU user network has an IPv4 uplink. Keep package downloads
+            # on that path without changing the installed gateway's DNS policy.
+            if not debian:
+                guest("""echo 'Acquire::ForceIPv4 "true";' > /etc/apt/apt.conf.d/99fixture-ipv4""")
             source_archive = root / 'source.tgz'
             with tarfile.open(source_archive, 'w:gz') as bundle:
                 for name in ('cmd', 'internal', 'deploy', 'script', 'web', 'go.mod'):
@@ -232,8 +236,22 @@ exit 1""")
             print('PASS managed IPsec PSK loading' + ('' if debian else ' with AppArmor enforcement preserved'), flush=True)
             guest('cd /opt/src/s2l; /usr/local/go/bin/go test -c -o /root/s2l-fresh.test ./internal/service', timeout=300)
             dial = 'S2L_FRESH_VM_TEST=1 /root/s2l-fresh.test -test.run ^TestFreshInstalledServiceDial$ -test.v -test.timeout 240s'
+
+            def check_package_dns(phase):
+                if debian:
+                    return
+                check = guest('getent ahostsv4 archive.ubuntu.com && getent ahostsv4 security.ubuntu.com',
+                              check=False, timeout=90)
+                if check.returncode:
+                    details = guest('cat /etc/resolv.conf; ip -4 route; resolvectl status; '
+                                    'resolvectl query -4 archive.ubuntu.com 2>&1', check=False, timeout=60)
+                    raise RuntimeError(f'Ubuntu package DNS failed {phase} PPP test: {details.stdout}')
+                print(f'PASS Ubuntu package DNS {phase} PPP test', flush=True)
+
+            check_package_dns('before')
             result = guest(dial, timeout=270)
             print(result.stdout, flush=True)
+            check_package_dns('after')
             original = guest('sha256sum /opt/s2l/config.json').stdout
             # Run the shipped maintenance command against an installed system.
             # Only this fixture's later reboot may change the boot ID or daemons.
