@@ -79,11 +79,30 @@ func (m TunnelMapping) EffectiveDNSMode() string {
 	return m.DNSMode
 }
 
+// DNSQueryFailure pairs attempts from one unsuccessful query. No question,
+// client identity, response body or free-form transport error is retained.
+type DNSQueryFailure struct {
+	At        time.Time `json:"at"`
+	Type      uint16    `json:"qtype"`
+	ElapsedMS int64     `json:"elapsed_ms"`
+	TCP       string    `json:"tcp,omitempty"`
+	DoH       string    `json:"doh,omitempty"`
+	Retry     string    `json:"retry,omitempty"`
+}
+
 type ResolverStatus struct {
-	Mode               string             `json:"mode"`
-	Active             string             `json:"active"`
-	Queries            uint64             `json:"queries"`
-	Failures           uint64             `json:"failures"`
+	RecentFailures []DNSQueryFailure `json:"recent_failures,omitempty"`
+	Mode           string            `json:"mode"`
+	Active         string            `json:"active"`
+	Queries        uint64            `json:"queries"`
+	Failures       uint64            `json:"failures"`
+	// Successful fallback by cause. Neither a hedge win nor a queue
+	// deadline is proof of a remote resolver failure.
+	HedgeWins          uint64             `json:"hedge_wins,omitempty"`
+	PoolFallbacks      uint64             `json:"pool_fallbacks,omitempty"`
+	ErrorFallbacks     uint64             `json:"error_fallbacks,omitempty"`
+	TCPRetries         uint64             `json:"tcp_retries,omitempty"`
+	TCPRecovered       uint64             `json:"tcp_recovered,omitempty"`
 	Fallbacks          uint64             `json:"fallbacks"`
 	Switches           uint64             `json:"switches"`
 	DoHProxyRejections uint64             `json:"doh_proxy_rejections"`
@@ -94,11 +113,12 @@ type ResolverStatus struct {
 
 // DNSAttemptFailure describes a failed transport attempt, even when fallback succeeds.
 type DNSAttemptFailure struct {
-	At         time.Time `json:"at"`
-	Endpoint   string    `json:"endpoint"`
-	Stage      string    `json:"stage"`
-	SOCKSReply byte      `json:"socks_reply,omitempty"`
-	AuthReply  byte      `json:"auth_reply,omitempty"`
+	ResponseCode int       `json:"response_code,omitempty"`
+	At           time.Time `json:"at"`
+	Endpoint     string    `json:"endpoint"`
+	Stage        string    `json:"stage"`
+	SOCKSReply   byte      `json:"socks_reply,omitempty"`
+	AuthReply    byte      `json:"auth_reply,omitempty"`
 }
 
 type ProcessStatus struct {

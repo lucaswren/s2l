@@ -32,11 +32,11 @@ func Current() Info {
 			}
 		}
 	}
-	if strings.TrimPrefix(result.Version, "v") == "1.0.14" {
+	if strings.TrimPrefix(result.Version, "v") == "1.0.15" {
 		result.ReleaseNotes = map[string]string{
-			"en":    "1.0.14 improves backup browsing and recovery, protects the last usable nonempty backup during cleanup and detects stale audit snapshots. Schedule downtime for mapping restarts.",
-			"zh-TW": "1.0.14 加快備份清單載入，強化還原與稽核快照檢查。批次清理會保留最近可還原的非空備份。更新會重啟映射，請安排維護時段。",
-			"zh-CN": "1.0.14 加快备份列表加载，强化恢复与审计快照检查。批量清理会保留最近可恢复的非空备份。更新会重启映射，请安排维护窗口。",
+			"en":    "1.0.15 improves Local WAN DNS concurrency and records paired TCP and DoH failures. A limited retry can take up to 1.8 seconds and may still fail. Schedule downtime for mapping restarts.",
+			"zh-TW": "1.0.15 改善本機 WAN 的 DNS 並行處理，記錄同一查詢的 TCP 與 DoH 失敗原因。特定重試最多增加 1.8 秒，仍可能失敗。更新會重啟映射，請安排維護時段。",
+			"zh-CN": "1.0.15 改善本地 WAN 的 DNS 并发处理，记录同一查询的 TCP 和 DoH 失败原因。特定重试最多增加 1.8 秒，仍可能失败。更新会重启映射，请安排维护窗口。",
 		}
 	}
 	if stableVersion.MatchString(result.Version) {

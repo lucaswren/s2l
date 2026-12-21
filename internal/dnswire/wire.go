@@ -112,6 +112,14 @@ func Question(packet []byte) ([]byte, error) {
 	return packet[12 : pos+4], nil
 }
 
+// ResponseError identifies a structurally valid negative server status.
+// NXDOMAIN is a usable answer and never returns this error.
+type ResponseError int
+
+func (e ResponseError) Error() string {
+	return fmt.Sprintf("DNS server returned failure (RCODE %d)", int(e))
+}
+
 // ValidateResponse accepts successful replies and NXDOMAIN for the query.
 func ValidateResponse(query, response []byte) error {
 	q, err := Question(query)
@@ -130,7 +138,7 @@ func ValidateResponse(query, response []byte) error {
 		return err
 	}
 	if code != 0 && code != 3 {
-		return fmt.Errorf("DNS server returned failure (RCODE %d)", code)
+		return ResponseError(code)
 	}
 	return nil
 }

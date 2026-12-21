@@ -6,17 +6,17 @@ func TestBuildIdentityNeverGuessesStableVersionFromBranch(t *testing.T) {
 	version, revision := Version, Revision
 	t.Cleanup(func() { Version, Revision = version, revision })
 	Revision = "0123456789012345678901234567890123456789"
-	for _, requested := range []string{"main", "development", "source", "1.0.13", "1.0.14", "v1.0.14", "v1.3.6", "v1.3.6/untrusted"} {
+	for _, requested := range []string{"main", "development", "source", "1.0.14", "1.0.15", "v1.0.15", "v1.3.6", "v1.3.6/untrusted"} {
 		Version = requested
 		got := Current()
 		if got.Version != requested || got.Revision != Revision {
 			t.Fatal(got)
 		}
-		hasNotes := requested == "1.0.14" || requested == "v1.0.14"
+		hasNotes := requested == "1.0.15" || requested == "v1.0.15"
 		if (len(got.ReleaseNotes) == 3) != hasNotes {
 			t.Fatal("notes do not match installed version", got)
 		}
-		if (got.ReleaseURL != "") != (hasNotes || requested == "1.0.13" || requested == "v1.3.6") {
+		if (got.ReleaseURL != "") != (hasNotes || requested == "1.0.14" || requested == "v1.3.6") {
 			t.Fatal("invalid stable link", got)
 		}
 	}
